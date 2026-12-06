@@ -22,6 +22,7 @@
 #include <kos/dbglog.h>
 #include "arm_glue.h"
 
+int main(int argc, char **argv);
 int ssb_main(int argc, char **argv);
 int arm_overlay_bounds_check(void);
 void arm_save_flush(void);                  /* kos_vmu_arm.c: a save still waiting for its write */
