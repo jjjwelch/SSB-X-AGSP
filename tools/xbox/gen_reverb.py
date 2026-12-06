@@ -24,7 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path[:0] = [os.path.join(ROOT, "tools", d) for d in ("lib", "export")]
 import ssb_reverbexport as rx  # noqa: E402
 
-OUT = os.path.join(ROOT, "Platform", "xbox", "gen", "xbox_reverb.h")
+OUT = (os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else
+       os.path.join(ROOT, "Platform", "xbox", "gen", "xbox_reverb.h"))     # tools/arm/build_arm.py passes its own
 KIND = {"mix": 0, "mem": 1, "temp": 2, "state": 3}
 
 

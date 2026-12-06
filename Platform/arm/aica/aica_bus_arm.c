@@ -1,7 +1,9 @@
 /* aica_bus_xbox.c -- the SH-4's side of the AICA on the Xbox: sound RAM,
  * its allocator, the SH-4 -> ARM command queue, the SPU load/enable calls
  * and the G2 bus accessors. See aica_xbox.h for the model. */
-#include "../xbox_xtl.h"
+#include <pthread.h>
+#include <sys/mman.h>
+#include <stdint.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +19,7 @@
 uint8_t *xbox_aica_ram;
 volatile unsigned char xbox_aica_regs[0x8000];
 
-static CRITICAL_SECTION sQueueLock;
+static pthread_mutex_t sQueueLock = PTHREAD_MUTEX_INITIALIZER;
 static int sBusReady;
 
 static void bus_init(void)
@@ -27,15 +29,13 @@ static void bus_init(void)
     /* contiguous, so sample data never straddles anything odd; and above
      * AICA_RAM_SIZE, which is what lets aica_host tell the two address
      * forms apart */
-    xbox_aica_ram = (uint8_t *)VirtualAlloc(NULL, AICA_RAM_SIZE, MEM_RESERVE | MEM_COMMIT,
-                                            PAGE_READWRITE);
-    if (xbox_aica_ram == NULL || (uintptr_t)xbox_aica_ram < AICA_RAM_SIZE)
+    xbox_aica_ram = (uint8_t *)mmap(NULL, AICA_RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (xbox_aica_ram == (uint8_t *)MAP_FAILED || (uintptr_t)xbox_aica_ram < AICA_RAM_SIZE)
     {
         dbglog(DBG_CRITICAL, "aica: no sound RAM\n");
         return;
     }
     memset(xbox_aica_ram, 0, AICA_RAM_SIZE);
-    InitializeCriticalSection(&sQueueLock);
     sBusReady = 1;
 }
 
@@ -227,16 +227,14 @@ typedef struct SndBlock
 static SndBlock *sBlocks;
 static uint32_t sBlockCount, sBlockMax;
 static int sMemReady;
-static CRITICAL_SECTION sMemLock;
+static pthread_mutex_t sMemLock = PTHREAD_MUTEX_INITIALIZER;
 
 int snd_mem_init(uint32_t reserve)
 {
     bus_init();
     if (!sBusReady)
         return -1;
-    if (!sMemReady)
-        InitializeCriticalSection(&sMemLock);
-    EnterCriticalSection(&sMemLock);
+    pthread_mutex_lock(&sMemLock);
     free(sBlocks);
     sBlockMax = 256;
     sBlocks = (SndBlock *)malloc(sBlockMax * sizeof(SndBlock));
@@ -246,7 +244,7 @@ int snd_mem_init(uint32_t reserve)
     sBlocks[0].used = 0;
     sBlockCount = 1;
     sMemReady = 1;
-    LeaveCriticalSection(&sMemLock);
+    pthread_mutex_unlock(&sMemLock);
     return 0;
 }
 
@@ -261,7 +259,7 @@ uint32_t snd_mem_malloc(size_t size)
     if (!sMemReady || size == 0)
         return 0;
     want = (uint32_t)((size + 31) & ~(size_t)31);
-    EnterCriticalSection(&sMemLock);
+    pthread_mutex_lock(&sMemLock);
     for (i = 0; i < sBlockCount; i++)
     {
         SndBlock *b = &sBlocks[i];
@@ -291,7 +289,7 @@ uint32_t snd_mem_malloc(size_t size)
         rv = (uint32_t)(uintptr_t)(xbox_aica_ram + b->off);
         break;
     }
-    LeaveCriticalSection(&sMemLock);
+    pthread_mutex_unlock(&sMemLock);
     return rv;
 }
 
@@ -302,7 +300,7 @@ void snd_mem_free(uint32_t addr)
     if (!sMemReady || addr == 0)
         return;
     off = (uint32_t)((uint8_t *)aica_host(addr) - xbox_aica_ram);
-    EnterCriticalSection(&sMemLock);
+    pthread_mutex_lock(&sMemLock);
     for (i = 0; i < sBlockCount; i++)
     {
         if (sBlocks[i].off == off && sBlocks[i].used)
@@ -323,7 +321,7 @@ void snd_mem_free(uint32_t addr)
             break;
         }
     }
-    LeaveCriticalSection(&sMemLock);
+    pthread_mutex_unlock(&sMemLock);
 }
 
 /* KOS: the largest free block */
@@ -333,11 +331,11 @@ uint32_t snd_mem_available(void)
 
     if (!sMemReady)
         return 0;
-    EnterCriticalSection(&sMemLock);
+    pthread_mutex_lock(&sMemLock);
     for (i = 0; i < sBlockCount; i++)
         if (!sBlocks[i].used && sBlocks[i].size > largest)
             largest = sBlocks[i].size;
-    LeaveCriticalSection(&sMemLock);
+    pthread_mutex_unlock(&sMemLock);
     return largest;
 }
 
@@ -364,7 +362,7 @@ int snd_sh4_to_aica(void *packet, uint32_t size)
             dbglog(DBG_ERROR, "snd_sh4_to_aica: queue is not yet valid\n");
         return -1;
     }
-    EnterCriticalSection(&sQueueLock);
+    pthread_mutex_lock(&sQueueLock);
     bot = q->data;
     top = bot + q->size;
     start = bot + q->head;
@@ -379,7 +377,7 @@ int snd_sh4_to_aica(void *packet, uint32_t size)
      * order, the compiler must too */
     __asm__ volatile("" ::: "memory");
     q->head = start - bot;
-    LeaveCriticalSection(&sQueueLock);
+    pthread_mutex_unlock(&sQueueLock);
     return 0;
 }
 

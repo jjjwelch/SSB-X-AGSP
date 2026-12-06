@@ -30,8 +30,14 @@
  * Every 100 samples the clock word gains its 10 ticks of 4410 Hz and the
  * firmware takes a pass (aica_fw_pass), so its commands land, its sequencer
  * moves and its voices change on the boundaries they do on the Dreamcast. */
-#include "../xbox_xtl.h"
-#include <dsound.h>
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <time.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 
 #include <string.h>
 
@@ -41,9 +47,10 @@
 #include "aica_reverb_net.h"
 
 #include "aica_decode.h"
+#include "../arm_glue.h"
 
 static Voice sV[64];
-static CRITICAL_SECTION sLock;  /* key on/off from the firmware vs the mix */
+static pthread_mutex_t sLock;  /* key on/off from the firmware vs the mix */
 static int sLockReady;
 
 /* ==================================================== key on / key off */
@@ -57,7 +64,7 @@ void aica_mixer_key_on(int ch)
     if (v->keyed)
         return;                 /* already on: KYONEX does not restart it */
     if (sLockReady)
-        EnterCriticalSection(&sLock);
+        pthread_mutex_lock(&sLock);
     r0 = *(volatile uint32_t *)r;
     v->fmt = (int)((r0 >> 7) & 3);
     v->loop = (r0 & 0x0200) != 0;
@@ -78,7 +85,7 @@ void aica_mixer_key_on(int ch)
         v->nxt = (v->lea > 1 || v->loop) ? decode_next(v) : 0;
     }
     if (sLockReady)
-        LeaveCriticalSection(&sLock);
+        pthread_mutex_unlock(&sLock);
 }
 
 void aica_mixer_key_off(int ch)
@@ -143,7 +150,7 @@ static void mix(int16_t *out, int n)
     memset(accR, 0, sizeof(float) * n);
     memset(accS, 0, sizeof(float) * n);
 
-    EnterCriticalSection(&sLock);
+    pthread_mutex_lock(&sLock);
     for (ch = 0; ch < 64; ch++)
     {
         Voice *v = &sV[ch];
@@ -199,7 +206,7 @@ static void mix(int16_t *out, int n)
             }
         }
     }
-    LeaveCriticalSection(&sLock);
+    pthread_mutex_unlock(&sLock);
 
     if (efpan & 0x0F)
     {
@@ -220,20 +227,81 @@ static void mix(int16_t *out, int n)
     }
 }
 
-/* ====================================================== the stream */
+/* ====================================================== the stream
+ * The mix is made in packets of PACKET_PASSES firmware passes (9 ms at 44.1 kHz) by a thread of its own, and written to
+ * ALSA, whose blocking write is the thread's pace. The device is opened at 48 kHz (ssbx.ini audiorate) and the mix
+ * upsampled linearly: the sound system's own resampler costs more than this does. */
 
-#define PACKETS        6
 #define PACKET_PASSES  4                    /* 400 samples, 9 ms */
 #define PACKET_SAMPLES (AICA_PASS * PACKET_PASSES)
 
-static LPDIRECTSOUND sDS;
-static LPDIRECTSOUNDSTREAM sStream;
-static int16_t *sPcm[PACKETS];
-static DWORD sStatus[PACKETS];
-static HANDLE sDone[PACKETS];
+typedef struct snd_pcm snd_pcm_t;
+static int (*p_open)(snd_pcm_t **, const char *, int, int);
+static int (*p_set_params)(snd_pcm_t *, int fmt, int access, unsigned ch, unsigned rate, int resample, unsigned latency);
+static long (*p_writei)(snd_pcm_t *, const void *, unsigned long);
+static int (*p_recover)(snd_pcm_t *, int err, int silent);
+static snd_pcm_t *sPcm;
+static int sDevRate = 48000;
+static unsigned sLatencyUs = 120000;
 static int sStarted;
 
-static void fill_packet(int k)
+static int pcm_open(void)
+{
+    /* ssbx.ini audiodev: 0 = "default" first (the sound system's dmix), 1 = "plughw:0,0" first, 2 = "hw:0,0" first */
+    static const char *const orders[3][3] = { { "default", "plughw:0,0", "hw:0,0" },
+                                              { "plughw:0,0", "default", "hw:0,0" },
+                                              { "hw:0,0", "plughw:0,0", "default" } };
+    int dev = arm_cfg_int("audiodev", 0), i;
+    static void *lib;
+
+    if (dev < 0 || dev > 2)
+        dev = 0;
+    if (!lib)
+    {
+        lib = dlopen("libasound.so.2", RTLD_NOW);
+        if (!lib)
+            lib = dlopen("libasound.so", RTLD_NOW);
+        if (!lib)
+        {
+            arm_log("audio: libasound not found\n");
+            return -1;
+        }
+        *(void **)&p_open = dlsym(lib, "snd_pcm_open");
+        *(void **)&p_set_params = dlsym(lib, "snd_pcm_set_params");
+        *(void **)&p_writei = dlsym(lib, "snd_pcm_writei");
+        *(void **)&p_recover = dlsym(lib, "snd_pcm_recover");
+    }
+    if (!p_open || !p_set_params || !p_writei || !p_recover)
+        return -1;
+    for (i = 0; i < 3; i++)
+    {
+        snd_pcm_t *h = NULL;
+        static short silence[1600 * 2];
+        int n;
+
+        if (p_open(&h, orders[dev][i], 0, 0) < 0 || h == NULL)
+        {
+            arm_log("audio: cannot open \"%s\"\n", orders[dev][i]);
+            continue;
+        }
+        /* S16_LE 2, RW_INTERLEAVED 3 */
+        if (p_set_params(h, 2, 3, 2, (unsigned)sDevRate, 1, sLatencyUs) < 0)
+        {
+            arm_log("audio: \"%s\" refused %d Hz stereo\n", orders[dev][i], sDevRate);
+            continue;
+        }
+        sPcm = h;
+        for (n = 0; n < 3 && p_writei(sPcm, silence, 1600) > 0; n++)
+            ;
+        arm_log("audio: opened \"%s\" at %d Hz (the mix is %d Hz)\n", orders[dev][i], sDevRate, AICA_RATE);
+        return 0;
+    }
+    return -1;
+}
+
+static int16_t sPcmBuf[PACKET_SAMPLES * 2];
+
+static void fill_packet(void)
 {
     int p;
 
@@ -244,82 +312,95 @@ static void fill_packet(int k)
 
         *clock += 10;
         aica_fw_pass();
-        mix(sPcm[k] + p * AICA_PASS * 2, AICA_PASS);
+        mix(sPcmBuf + p * AICA_PASS * 2, AICA_PASS);
     }
 }
 
-static void submit(int k)
+/* linear upsampling from the mix's rate to the device's */
+static long upsample(const int16_t *in, long frames, int16_t *out, long cap)
 {
-    XMEDIAPACKET xp;
+    static double phase;
+    static int16_t prev[2];
+    const double step = (double)AICA_RATE / sDevRate;
+    long n = 0, i = 0;
 
-    memset(&xp, 0, sizeof(xp));
-    xp.pvBuffer = sPcm[k];
-    xp.dwMaxSize = PACKET_SAMPLES * 4;
-    xp.pdwStatus = &sStatus[k];
-    xp.hCompletionEvent = sDone[k];
-    sStatus[k] = XMEDIAPACKET_STATUS_PENDING;
-    IDirectSoundStream_Process(sStream, &xp, NULL);
-}
-
-void xbox_fpu_setup(void);
-
-static DWORD WINAPI mixer_thread(LPVOID arg)
-{
-    int k = 0;
-
-    (void)arg;
-    xbox_fpu_setup();       /* denormals in a dying reverb tail cost a P3 dearly */
-    for (;;)
+    while (i < frames && n < cap)
     {
-        /* packets complete in order: wait for the oldest, refill it */
-        WaitForSingleObject(sDone[k], 20);
-        DirectSoundDoWork();
-        if (sStatus[k] == XMEDIAPACKET_STATUS_PENDING)
-            continue;
-        fill_packet(k);
-        submit(k);
-        k = (k + 1) % PACKETS;
-    }
-    return 0;
-}
+        const int16_t *a = i == 0 ? prev : in + (i - 1) * 2;
+        const int16_t *b = in + i * 2;
+        float t = (float)phase;
 
-/* Without DirectSound the firmware still has to run -- the game waits on
- * its status block and its sequencer is the music's clock -- so the same
- * passes are made on a timer and the mix is thrown away. */
-static DWORD WINAPI silent_thread(LPVOID arg)
-{
-    static int16_t scratch[AICA_PASS * 2];
-    uint64_t next = 0;
-    LARGE_INTEGER f, t;
-
-    (void)arg;
-    xbox_fpu_setup();
-    QueryPerformanceFrequency(&f);
-    for (;;)
-    {
-        volatile uint32_t *clock = (volatile uint32_t *)aica_host(AICA_MEM_CLOCK);
-
-        QueryPerformanceCounter(&t);
-        if (next == 0)
-            next = (uint64_t)t.QuadPart;
-        if ((uint64_t)t.QuadPart < next)
+        out[n * 2] = (int16_t)(a[0] + (b[0] - a[0]) * t);
+        out[n * 2 + 1] = (int16_t)(a[1] + (b[1] - a[1]) * t);
+        n++;
+        phase += step;
+        if (phase >= 1.0)
         {
-            Sleep(1);
-            continue;
+            phase -= 1.0;
+            i++;
         }
-        next += (uint64_t)f.QuadPart * AICA_PASS / AICA_RATE;
-        *clock += 10;
-        aica_fw_pass();
-        mix(scratch, AICA_PASS);
     }
-    return 0;
+    prev[0] = in[(frames - 1) * 2];
+    prev[1] = in[(frames - 1) * 2 + 1];
+    return n;
+}
+
+static void *mixer_thread(void *arg)
+{
+    static int16_t up[PACKET_SAMPLES * 2 * 2 + 64];
+    uint64_t nextTry = 0;
+    int boost = arm_cfg_int("audioprio", -10);
+
+    (void)arg;
+    arm_fpu_setup();    /* denormals in a dying reverb tail are slow */
+    if (boost)
+        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), boost);
+    for (;;)
+    {
+        long n, r;
+        const int16_t *buf = sPcmBuf;
+
+        fill_packet();
+        if (!sPcm)
+        {
+            /* no device (yet): the firmware still has to run, and keep its time */
+            struct timespec ts = { 0, (long)(PACKET_SAMPLES * 1000000000ll / AICA_RATE) };
+            uint64_t now = arm_now_ms();
+
+            if (now >= nextTry)
+            {
+                nextTry = now + 1000;
+                pcm_open();
+            }
+            if (!sPcm)
+            {
+                nanosleep(&ts, NULL);
+                continue;
+            }
+        }
+        if (sDevRate != AICA_RATE)
+        {
+            n = upsample(sPcmBuf, PACKET_SAMPLES, up, (long)(sizeof(up) / 4));
+            buf = up;
+        }
+        else
+            n = PACKET_SAMPLES;
+        r = p_writei(sPcm, buf, (unsigned long)n);
+        if (r < 0)
+        {
+            p_recover(sPcm, (int)r, 1);
+            r = p_writei(sPcm, buf, (unsigned long)n);
+            if (r < 0)
+                p_recover(sPcm, (int)r, 1);
+        }
+    }
+    return NULL;
 }
 
 int aica_mixer_start(void)
 {
-    WAVEFORMATEX wfx;
-    DSSTREAMDESC desc;
-    HANDLE th;
+    pthread_t th;
+    pthread_mutexattr_t a;
     int k;
 
     if (sStarted)
@@ -327,70 +408,27 @@ int aica_mixer_start(void)
     sStarted = 1;
     if (!sLockReady)
     {
-        InitializeCriticalSection(&sLock);
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&sLock, &a);
         sLockReady = 1;
     }
     tables_init();
-
-    if (FAILED(DirectSoundCreate(NULL, &sDS, NULL)))
+    sDevRate = arm_cfg_int("audiorate", 48000);
+    if (sDevRate < AICA_RATE)
+        sDevRate = AICA_RATE;
+    sLatencyUs = (unsigned)arm_cfg_int("audiolatency", 120000);
+    for (k = 0; k < 3 && pcm_open() != 0; k++)
+        usleep(200000);
+    if (!sPcm)
+        arm_log("audio: no ALSA device, trying again while the game runs\n");
+    /* the first packets before the thread starts, so the game's first look at the firmware's status finds it up */
+    if (pthread_create(&th, NULL, mixer_thread, NULL) != 0)
     {
-        dbglog(DBG_ERROR, "aica: DirectSoundCreate failed -- running silent\n");
-        goto silent;
+        arm_log("audio: cannot start the mixer thread\n");
+        return -1;
     }
-    /* DirectSound's defaults take 6 dB off a voice and a bit off each
-     * mixbin; the AICA mix already carries the port's own headroom
-     * (src/dc/aicamix.h), so both go to 0 to keep the Dreamcast's level */
-    IDirectSound_SetMixBinHeadroom(sDS, DSMIXBIN_FRONT_LEFT, 0);
-    IDirectSound_SetMixBinHeadroom(sDS, DSMIXBIN_FRONT_RIGHT, 0);
-
-    memset(&wfx, 0, sizeof(wfx));
-    wfx.wFormatTag = WAVE_FORMAT_PCM;
-    wfx.nChannels = 2;
-    wfx.nSamplesPerSec = AICA_RATE;
-    wfx.wBitsPerSample = 16;
-    wfx.nBlockAlign = 4;
-    wfx.nAvgBytesPerSec = AICA_RATE * 4;
-    memset(&desc, 0, sizeof(desc));
-    desc.dwMaxAttachedPackets = PACKETS;
-    desc.lpwfxFormat = &wfx;
-    if (FAILED(DirectSoundCreateStream(&desc, &sStream)))
-    {
-        dbglog(DBG_ERROR, "aica: DirectSoundCreateStream failed -- running silent\n");
-        goto silent;
-    }
-    IDirectSoundStream_SetHeadroom(sStream, 0);
-    for (k = 0; k < PACKETS; k++)
-    {
-        sPcm[k] = (int16_t *)XPhysicalAlloc(PACKET_SAMPLES * 4, (ULONG_PTR)-1, 0, PAGE_READWRITE);
-        sDone[k] = CreateEvent(NULL, FALSE, FALSE, NULL);
-        if (sPcm[k] == NULL || sDone[k] == NULL)
-        {
-            dbglog(DBG_ERROR, "aica: no memory for the stream -- running silent\n");
-            goto silent;
-        }
-        memset(sPcm[k], 0, PACKET_SAMPLES * 4);
-    }
-    /* prime: every packet in flight, the firmware already running */
-    for (k = 0; k < PACKETS; k++)
-    {
-        fill_packet(k);
-        submit(k);
-    }
-    th = CreateThread(NULL, 64 * 1024, mixer_thread, NULL, 0, NULL);
-    if (th == NULL)
-        goto silent;
-    SetThreadPriority(th, THREAD_PRIORITY_TIME_CRITICAL);
-    CloseHandle(th);
-    dbglog(DBG_INFO, "aica: software AICA up -- 64 channels, %d Hz, %d ms of stream\n",
-           AICA_RATE, PACKETS * PACKET_SAMPLES * 1000 / AICA_RATE);
+    pthread_detach(th);
+    dbglog(DBG_INFO, "aica: software AICA up -- 64 channels, %d Hz\n", AICA_RATE);
     return 0;
-
-silent:
-    th = CreateThread(NULL, 64 * 1024, silent_thread, NULL, 0, NULL);
-    if (th != NULL)
-    {
-        SetThreadPriority(th, THREAD_PRIORITY_HIGHEST);
-        CloseHandle(th);
-    }
-    return -1;
 }

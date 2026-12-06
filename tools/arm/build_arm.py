@@ -106,6 +106,9 @@ def prebuild():
 
 def build(jobs, keep, pat):
     prebuild()
+    env = dict(os.environ, SSB_DECOMP_DIR=os.path.join(ROOT, "extern/ssb-decomp-re"), PYTHONUTF8="1")
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools/xbox/gen_reverb.py"), os.path.join(GEN, "xbox_reverb.h")],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
     GM.mirror_decomp_include()
     order, objs, ovl = GM.parse(open(a_log).read())
     srcs = []
