@@ -20,6 +20,13 @@
 #include <sys/audio.h>
 #include <gm/gmsound.h>
 
+/* The GObj threads are coroutines inside the main thread (ucontext) on the host test and on the ARM console: the
+ * renderer there is GLES2, whose context belongs to one thread, and a kernel thread per GObj handing off through
+ * semaphores cost a quarter of the main thread's time with three fighters. */
+#if defined(FT_HOSTTEST) || defined(TARGET_ARM)
+#define SY_UCTX 1
+#endif
+
 #ifndef FT_HOSTTEST
 #include <kos.h>
 #include "stackguard.h"
@@ -252,7 +259,7 @@ s32 osRecvMesg(OSMesgQueue *mq, OSMesg *msg, s32 flag)
 
 #define OSSHIM_STACK_SIZE (16 * 1024)
 
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
 #include <ucontext.h>
 
 typedef struct OSShimCoroutine
@@ -288,7 +295,7 @@ static void osshim_threadfail(const char *what)
     abort();
 }
 
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
 static void osshim_trampoline(void)
 {
     OSThread *t = sOSShimCurrentThread;
@@ -330,7 +337,7 @@ void osCreateThread(OSThread *t, OSId id, void (*entry)(void *), void *arg,
     t->arg = arg;
     t->stack = sp;
 
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
     co->stack = malloc(OSSHIM_STACK_SIZE * 4);
     if (co->stack == NULL)
     {
@@ -387,7 +394,7 @@ void osStartThread(OSThread *t)
         osshim_threadfail("osStartThread on a thread whose entry returned");
     }
     sOSShimCurrentThread = t;
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
     swapcontext(&sOSShimMainCtx, &co->ctx);
 #else
     sem_signal(&co->run);
@@ -416,7 +423,7 @@ void osStopThread(OSThread *t)
         return;
     }
     co = t->impl;
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
     swapcontext(&co->ctx, &sOSShimMainCtx);
 #else
     sem_signal(&co->yield);
@@ -437,7 +444,7 @@ void osDestroyThread(OSThread *t)
     {
         osshim_threadfail("osDestroyThread on the running thread");
     }
-#ifdef FT_HOSTTEST
+#ifdef SY_UCTX
     free(co->stack);
 #else
     if (!co->is_ended)

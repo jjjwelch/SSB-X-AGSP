@@ -9,6 +9,16 @@
 #include <stdint.h>
 #include <kos/dbglog.h>
 
+/* A word of each segment, kept (retain) so the section exists and survives --gc-sections whichever decomp objects
+ * fall: the linker only defines __start_/__stop_ around a section that is alive. */
+#pragma clang section bss="ovl1_noload"
+__attribute__((used, retain)) static int sPad1;
+#pragma clang section bss="ovl2_noload"
+__attribute__((used, retain)) static int sPad2;
+#pragma clang section bss="ovl3_noload"
+__attribute__((used, retain)) static int sPad3;
+#pragma clang section bss=""
+
 extern int __start_ovl1_noload[], __stop_ovl1_noload[];
 extern int __start_ovl2_noload[], __stop_ovl2_noload[];
 extern int __start_ovl3_noload[], __stop_ovl3_noload[];

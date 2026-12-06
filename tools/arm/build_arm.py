@@ -34,7 +34,7 @@ FLAGS = TARGET + ["-O2", "-std=gnu17", "-ffp-contract=off", "-fno-strict-aliasin
                   "-Wno-unknown-pragmas", "-Wno-unknown-warning-option", "-Wno-pragma-pack", "-Wno-int-to-pointer-cast",
                   "-Wno-pointer-to-int-cast", "-Wno-unused-command-line-argument", "-Wno-incompatible-function-pointer-types",
                   "-Wno-return-type", "-Wno-deprecated-non-prototype", "-Wno-implicit-int", "-Wno-error"]
-INCS = ["Platform/arm", "src/dc", "src/dc/decomp", "extern/ssb-decomp-re/src", "src/game/ssb64", "extern/decomp_include"]
+INCS = ["Platform/arm", "Platform/arm/gl", "src/dc", "src/dc/decomp", "extern/ssb-decomp-re/src", "src/game/ssb64", "extern/decomp_include"]
 
 def wrapper(obj, info, overlay):
     name = os.path.splitext(obj)[0]

@@ -490,4 +490,4 @@ void aica_fw_pass(void)
  * the ARM's corner of sound RAM is a marker, so dc_aica_init's copy has
  * something real to copy and the corner says what runs there. */
 const uint8_t dc_aica_fw[64] = "SSB64X AICA firmware: x86, Platform/xbox/aica/aica_fw_xbox.c";
-__asm__(".globl _dc_aica_fw_end\n\t.set _dc_aica_fw_end, _dc_aica_fw + 64\n");
+__asm__(".globl dc_aica_fw_end\n\t.set dc_aica_fw_end, dc_aica_fw + 64\n");
