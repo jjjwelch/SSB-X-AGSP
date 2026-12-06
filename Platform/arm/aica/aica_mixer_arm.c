@@ -263,7 +263,10 @@ static int pcm_open(void)
             lib = dlopen("libasound.so", RTLD_NOW);
         if (!lib)
         {
-            arm_log("audio: libasound not found\n");
+            static int told;
+
+            if (!told++)
+                arm_log("audio: libasound not found\n");
             return -1;
         }
         *(void **)&p_open = dlsym(lib, "snd_pcm_open");

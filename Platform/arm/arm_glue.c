@@ -27,7 +27,7 @@ int ssb_main(int argc, char **argv);
 int arm_overlay_bounds_check(void);
 void arm_save_flush(void);                  /* kos_vmu_arm.c: a save still waiting for its write */
 
-/* ---- ini: "key=value" lines, '#' comments */
+/* ---- ini: "key=value" lines or bare words ("depth16 rgb565", "renderwidth 640"), '#' comments */
 static struct { char key[32]; char val[64]; } sIni[48];
 static int sIniN, sIniDone;
 
@@ -50,7 +50,27 @@ static void ini_load(void)
             continue;
         eq = strchr(line, '=');
         if (!eq)
+        {
+            /* bare words: "depth16 rgb565" (each is 1), or "renderwidth 640" (a word and the number after it) */
+            char *tok = strtok(line, " \t\r\n");
+
+            while (tok && sIniN < 48)
+            {
+                char *nx = strtok(NULL, " \t\r\n");
+
+                snprintf(sIni[sIniN].key, sizeof(sIni[0].key), "%s", tok);
+                if (nx && (nx[0] == '-' || (nx[0] >= '0' && nx[0] <= '9')))
+                {
+                    snprintf(sIni[sIniN].val, sizeof(sIni[0].val), "%s", nx);
+                    nx = strtok(NULL, " \t\r\n");
+                }
+                else
+                    snprintf(sIni[sIniN].val, sizeof(sIni[0].val), "1");
+                sIniN++;
+                tok = nx;
+            }
             continue;
+        }
         *eq++ = 0;
         for (e = eq + strlen(eq); e > eq && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ');)
             *--e = 0;

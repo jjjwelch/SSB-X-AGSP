@@ -117,6 +117,7 @@ typedef struct XbTri               /* a translucent triangle awaiting the sort *
 /* ============================================================ globals */
 
 static int sInited;
+static int sGlOk;                   /* 0 with `headless` in ssbx.ini: no window, every scene is dropped (qemu runs) */
 static uint32_t sFrame;
 
 /* the display: its size; the game's picture is drawn at sPicW x sPicH and stretched to it */
@@ -671,6 +672,8 @@ static GLuint tex_build(uint32_t off, uint32_t w, uint32_t h, uint32_t m3, uint8
         data = sScratch2;
         *bytes = n * 2;
     }
+    if (!sGlOk)
+        return 0;
     new_gl_tex(&t);
     glBindTexture(GL_TEXTURE_2D, t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -817,7 +820,6 @@ static const char *sUvPrec = "highp";
 static GLuint sBlitProg, sBlitVbo;
 static GLuint sVbo[6];
 static int sVboIdx;
-static int sGlOk;
 
 static const char kVS[] =
     "attribute vec4 aPos;\n"
@@ -1099,7 +1101,7 @@ int pvr_scene_begin_rtt(pvr_ptr_t txr, uint32_t render_w, uint32_t render_h, uin
 {
     if (!txr || render_w == 0 || render_h == 0 || stride_px < render_w || (stride_px & 3))
         return -1;
-    if (!sInited || rtt_target(render_w, render_h) < 0)
+    if (!sInited || !sGlOk || rtt_target(render_w, render_h) < 0)
         return -1;
     pvr_scene_begin();
     sSceneToTexture = 1;
@@ -1848,6 +1850,18 @@ int pvr_scene_finish(void)
     if (!sSceneOpen)
         return -1;
     sSceneOpen = 0;
+    if (!sGlOk)
+    {
+        struct timespec ts = { 0, 16666667 };
+
+        nanosleep(&ts, NULL);
+        sFrame++;
+        xbox_maple_poll();
+        arm_home_poll();
+        arm_perf_tick();
+        arm_frame_presented();
+        return 0;
+    }
 
     if (sPtRefApplied != sPtAlphaRef)
     {
@@ -1982,6 +1996,12 @@ int pvr_init(const pvr_init_params_t *params)
         return -1;
     }
 
+    if (arm_cfg_int("headless", 0))
+    {
+        arm_log("pvr: headless -- nothing is drawn\n");
+        sInited = 1;
+        return 0;
+    }
     if (arm_window_open(&sDispW, &sDispH) != 0)
         return -1;
 
