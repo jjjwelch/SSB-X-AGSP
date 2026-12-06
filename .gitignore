@@ -108,3 +108,12 @@ src/game/*/aica_fw.map
 # Visual Studio per-user state
 .vs/
 *.vcxproj.user
+
+# ARM port working files
+extern/
+baserom.z64
+baserom*.z64
+build-arm/
+arm-data/
+*.arm
+*.unstripped
