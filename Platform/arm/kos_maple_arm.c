@@ -238,7 +238,7 @@ static int InMatch(void)
     int ctx = sy_input_dpad_context(gSCManagerSceneData.scene_curr,
                                     gSCManagerBattleState != NULL ? gSCManagerBattleState->game_status : -1);
 
-    return ctx == SY_DPAD_TAUNT;
+    return ctx == SY_DPAD_TAUNT || (gSCManagerBattleState != NULL && gSCManagerBattleState->game_status == 1 && ctx != SY_DPAD_SELECT);
 }
 
 /* Cross is Jump for the whole of a battle scene, whatever the match state is at the moment (the game's status is not Go
@@ -254,8 +254,14 @@ static int InBattleScene(void)
         case nSCKind1PTrainingMode:
             return 1;
         default:
-            return 0;
+            break;
     }
+    /* the 1P ladder runs its fights inside one router scene, so scene_curr never says "battle" there: a live battle
+     * state (waiting, going, paused, ending) outside the character selects does */
+    if (gSCManagerBattleState != NULL && gSCManagerBattleState->game_status >= 0 && gSCManagerBattleState->game_status <= 3 &&
+        sy_input_dpad_context(gSCManagerSceneData.scene_curr, -1) != SY_DPAD_SELECT)
+        return 1;
+    return 0;
 }
 
 #define SMASH_MS 100
@@ -361,7 +367,7 @@ void *maple_dev_status(maple_device_t *dev)
 
         if (b != last[dev->port])
         {
-            arm_log("pad: port %d buttons now 0x%04x (match %d, battle %d, scene %d, status %d) [test7]\n", dev->port, b, match, InBattleScene(),
+            arm_log("pad: port %d buttons now 0x%04x (match %d, battle %d, scene %d, status %d) [test11]\n", dev->port, b, match, InBattleScene(),
                     (int)gSCManagerSceneData.scene_curr, gSCManagerBattleState != NULL ? (int)gSCManagerBattleState->game_status : -1);
             last[dev->port] = b;
         }
