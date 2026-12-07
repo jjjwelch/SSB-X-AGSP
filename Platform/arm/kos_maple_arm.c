@@ -241,6 +241,23 @@ static int InMatch(void)
     return ctx == SY_DPAD_TAUNT;
 }
 
+/* Cross is Jump for the whole of a battle scene, whatever the match state is at the moment (the game's status is not Go
+ * at the start, after a pause, or while a result shows, and a Cross that turned into Attack there was the bug). The
+ * menus between matches are other scenes, where Cross confirms. */
+static int InBattleScene(void)
+{
+    switch (gSCManagerSceneData.scene_curr)
+    {
+        case nSCKindVSBattle:
+        case nSCKind1PGame:
+        case nSCKind1PBonusStage:
+        case nSCKind1PTrainingMode:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 #define SMASH_MS 100
 
 void *maple_dev_status(maple_device_t *dev)
@@ -276,7 +293,7 @@ void *maple_dev_status(maple_device_t *dev)
     if (act & PM_B)
         b |= CONT_X;
     if (act & (PM_CU | PM_CD))
-        b |= match ? ((act & PM_CU ? CONT_Y : 0) | (act & PM_CD ? CONT_B : 0)) : CONT_A;
+        b |= (match || InBattleScene()) ? ((act & PM_CU ? CONT_Y : 0) | (act & PM_CD ? CONT_B : 0)) : CONT_A;
     if (act & PM_START)
         b |= CONT_START;
     if (act & (PM_DU | PM_DD | PM_DL | PM_DR | PM_CL | PM_CR | PM_L))
