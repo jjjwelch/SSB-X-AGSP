@@ -19,7 +19,10 @@ int arm_window_open(int *w, int *h)
         SDL_GL_GetDrawableSize(sWin, w, h);
         return 0;
     }
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    /* the pads: the pad layer (kos_maple_arm.c) reads SDL's joysticks and game controllers */
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
     {
         arm_log("window: SDL video init failed: %s\n", SDL_GetError());
         return -1;

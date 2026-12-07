@@ -161,9 +161,16 @@ void xbox_maple_init(void)
  * for it, once a frame (arm_window.c calls xbox_maple_poll) */
 void xbox_maple_poll(void)
 {
-    static uint64_t lastCheck;
+    static uint64_t lastCheck, lastPump;
     uint64_t now = arm_now_ms();
 
+    if (now != lastPump && SDL_WasInit(SDL_INIT_EVENTS))
+    {
+        lastPump = now;
+        SDL_PumpEvents();
+        SDL_JoystickUpdate();
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);     /* state is read directly; the queue is never drained otherwise */
+    }
     if (sSeen < 0 || (now - lastCheck > 1000 && SDL_NumJoysticks() != sSrcN && SDL_WasInit(SDL_INIT_JOYSTICK)))
     {
         lastCheck = now;
