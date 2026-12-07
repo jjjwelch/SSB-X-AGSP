@@ -1899,13 +1899,16 @@ static void apply_state(const XbState *s)
     (void)sApplyIdx;
 }
 
+static int sFrontToBack;            /* `ftb` in ssbx.ini: opaque batches drawn last-first, so the early depth test rejects
+                                     * the layers hidden behind nearer ones (the Mali has no deferred hidden-surface removal) */
+
 static void draw_batches(int li)
 {
-    uint32_t i;
+    uint32_t i, n = sBatchCount[li];
 
-    for (i = 0; i < sBatchCount[li]; i++)
+    for (i = 0; i < n; i++)
     {
-        const XbBatch *b = &sBatches[li][i];
+        const XbBatch *b = &sBatches[li][(li == 0 && sFrontToBack) ? n - 1 - i : i];
 
         apply_state(&sStates[b->state]);
         glDrawArrays(GL_TRIANGLES, (GLint)b->first, (GLsizei)b->count);
@@ -2163,6 +2166,9 @@ int pvr_init(const pvr_init_params_t *params)
     sDepth16 = arm_cfg_int("depth16", 0);
     sRgb565 = arm_cfg_int("rgb565", 0);
     sCullFlip = arm_cfg_int("cullflip", 0);
+    sFrontToBack = arm_cfg_int("ftb", 0);
+    if (sFrontToBack)
+        arm_log("pvr: opaque batches drawn front to back (ftb)\n");
 
     arm_log("pvr: GL %s | %s | %s\n", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
             (const char *)glGetString(GL_VENDOR));
