@@ -361,7 +361,8 @@ void *maple_dev_status(maple_device_t *dev)
 
         if (b != last[dev->port])
         {
-            arm_log("pad: port %d buttons now 0x%04x (match %d)\n", dev->port, b, match);
+            arm_log("pad: port %d buttons now 0x%04x (match %d, battle %d, scene %d, status %d) [test7]\n", dev->port, b, match, InBattleScene(),
+                    (int)gSCManagerSceneData.scene_curr, gSCManagerBattleState != NULL ? (int)gSCManagerBattleState->game_status : -1);
             last[dev->port] = b;
         }
     }
