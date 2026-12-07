@@ -1231,6 +1231,7 @@ static inline float depth_of(float z)
 typedef struct CV
 {
     float p[4];                     /* clip x y z w */
+    float zz;                       /* the PVR's z = 1/w, kept for the depth map and its segment cuts */
     float u, v;
     float c[8];                     /* colour b g r a, specular b g r a, in 0..255 */
 } CV;
@@ -1338,16 +1339,14 @@ static uint32_t sFrameTris;
 
 /* ========================================================== the vertices */
 
-static void make_cv(CV *o, const pvr_vertex_t *v, const XbState *s, int uv16, float zmax, float w)
+static void make_cv(CV *o, const pvr_vertex_t *v, const XbState *s, int uv16, float z, float w)
 {
-    float x = v->x, y = v->y, z = v->z;
+    float x = v->x, y = v->y;
     float ndx = x * (2.0f / (float)sTargetW) - 1.0f;
     float ndy = sYSign * (1.0f - y * (2.0f / (float)sTargetH));
-    float nz = depth_of(z) * 2.0f - 1.0f;
     union { float f; uint32_t i; } a, b;
     uint32_t c = v->argb, sp = v->oargb;
 
-    (void)zmax;
     if (!(ndx == ndx))
         ndx = 0.0f;
     if (!(ndy == ndy))
@@ -1356,8 +1355,9 @@ static void make_cv(CV *o, const pvr_vertex_t *v, const XbState *s, int uv16, fl
     ndy = clampf(ndy, -1e6f, 1e6f);
     o->p[0] = ndx * w;
     o->p[1] = ndy * w;
-    o->p[2] = nz * w;
+    o->p[2] = 0.0f;                         /* the depth is set once the polygon is cut into depth segments */
     o->p[3] = w;
+    o->zz = z;
     if (uv16)
     {
         a.i = v->argb0 & 0xFFFF0000u;       /* PVR_PACK_16BIT_UV: u high, v low */
@@ -1385,64 +1385,104 @@ static void make_cv(CV *o, const pvr_vertex_t *v, const XbState *s, int uv16, fl
 static int sUv16;
 static uint32_t sBadVerts;
 
-static void emit_tri(const pvr_vertex_t *a, const pvr_vertex_t *b, const pvr_vertex_t *c)
+/* The depth map's segment edges. A polygon is cut at each one it straddles, so inside every piece z (affine across the
+ * screen) maps linearly to depth and the rasteriser's depth is exact; a triangle left to straddle a break would
+ * interpolate between the mapped ends and its depth would cross its neighbours' along the wrong line. */
+static const float kBreak[4] = { 3.3e-5f, 0.05f, 8.0f, 1.0e4f };
+
+static void emit_poly(const XbState *s, CV *poly, int n, float key);
+
+static void split_z(const CV *in, int n, float zb, float zmax, CV *lo, int *nlo, CV *hi, int *nhi)
 {
-    const XbState *s = &sStates[sCurState];
-    const pvr_vertex_t *in[3];
-    CV cv[3], poly[9];
-    float zmax, w[3];
-    int i, n, translucent, li, tris;
-    float key;
+    int i, l = 0, h = 0;
 
-    if (s->skip)
-        return;
-    in[0] = a;
-    in[1] = b;
-    in[2] = c;
-    zmax = a->z;
-    if (b->z > zmax)
-        zmax = b->z;
-    if (c->z > zmax)
-        zmax = c->z;
-    if (!(zmax == zmax) || zmax <= 0.0f)
+    for (i = 0; i < n; i++)
     {
-        zmax = 0.0f;
-        w[0] = w[1] = w[2] = 1.0f;
-    }
-    else
-    {
-        for (i = 0; i < 3; i++)
+        const CV *a = &in[i], *b = &in[(i + 1) % n];
+
+        if (a->zz <= zb)
+            lo[l++] = *a;
+        if (a->zz >= zb)
+            hi[h++] = *a;
+        if ((a->zz < zb && b->zz > zb) || (a->zz > zb && b->zz < zb))
         {
-            float z = in[i]->z;
+            CV c;
+            float w0 = zmax / zb, t = (w0 - a->p[3]) / (b->p[3] - a->p[3]);
 
-            if (!(z > zmax * 1e-4f))
-                z = zmax * 1e-4f;
-            w[i] = zmax / z;                /* 1 for the nearest vertex; equal z gives w = 1 throughout */
+            cv_lerp(&c, a, b, t);
+            c.zz = zb;
+            c.p[3] = w0;
+            lo[l++] = c;
+            hi[h++] = c;
         }
     }
-    for (i = 0; i < 3; i++)
-        make_cv(&cv[i], in[i], s, sUv16, zmax, w[i]);
-    if (!s->gouraud)
-    {
-        /* flat: the strip's last vertex colours the triangle */
-        for (i = 0; i < 2; i++)
-            memcpy(cv[i].c, cv[2].c, sizeof(cv[2].c));
-    }
+    *nlo = l;
+    *nhi = h;
+}
 
-    n = 3;
-    memcpy(poly, cv, sizeof(cv));
+static void emit_split(const XbState *s, const CV *tri, float zmax)
+{
+    CV piece[8][8];
+    int cnt[8], np = 1, k, b;
+
+    memcpy(piece[0], tri, 3 * sizeof(CV));
+    cnt[0] = 3;
+    for (b = 0; b < 4 && zmax > 0.0f; b++)
+    {
+        int cur = np;
+
+        for (k = 0; k < cur; k++)
+        {
+            float lo = 1e30f, hi = -1e30f;
+            int v;
+
+            for (v = 0; v < cnt[k]; v++)
+            {
+                if (piece[k][v].zz < lo)
+                    lo = piece[k][v].zz;
+                if (piece[k][v].zz > hi)
+                    hi = piece[k][v].zz;
+            }
+            if (lo < kBreak[b] && hi > kBreak[b] && np < 8)
+            {
+                CV a[9], c[9];
+                int na, nc;
+
+                split_z(piece[k], cnt[k], kBreak[b], zmax, a, &na, c, &nc);
+                if (na >= 3 && nc >= 3 && na <= 8 && nc <= 8)
+                {
+                    memcpy(piece[k], a, (size_t)na * sizeof(CV));
+                    cnt[k] = na;
+                    memcpy(piece[np], c, (size_t)nc * sizeof(CV));
+                    cnt[np] = nc;
+                    np++;
+                }
+            }
+        }
+    }
+    for (k = 0; k < np; k++)
+        emit_poly(s, piece[k], cnt[k], zmax);
+}
+
+/* A polygon (3 to 7 vertices, all in one depth segment) into the lists: its depth set, cut to the guard band, fanned. */
+static void emit_poly(const XbState *s, CV *poly, int n, float key)
+{
+    int i, translucent, li, tris;
+
+    for (i = 0; i < n; i++)
+        poly[i].p[2] = (depth_of(poly[i].zz) * 2.0f - 1.0f) * poly[i].p[3];
     {
         int out = 0;
 
-        for (i = 0; i < 3; i++)
-            if (fabsf(cv[i].p[0]) > GUARD * cv[i].p[3] || fabsf(cv[i].p[1]) > GUARD * cv[i].p[3])
+        for (i = 0; i < n; i++)
+            if (fabsf(poly[i].p[0]) > GUARD * poly[i].p[3] || fabsf(poly[i].p[1]) > GUARD * poly[i].p[3])
                 out = 1;
         if (out)
         {
             CV clipped[9];
 
             sFill.clipped++;
-            n = clip_poly(cv, 3, clipped);
+            n = clip_poly(poly, n, clipped);
             if (n < 3)
                 return;
             memcpy(poly, clipped, (size_t)n * sizeof(CV));
@@ -1451,7 +1491,6 @@ static void emit_tri(const pvr_vertex_t *a, const pvr_vertex_t *b, const pvr_ver
     tris = n - 2;
     translucent = (s->list == PVR_LIST_TR_POLY || s->list == PVR_LIST_TR_MOD);
 
-    key = zmax;
     if (translucent)
     {
         if (sTrVertCount + (uint32_t)tris * 3 > MAX_VERTS || sTriCount + (uint32_t)tris > MAX_VERTS / 3)
@@ -1519,6 +1558,53 @@ static void emit_tri(const pvr_vertex_t *a, const pvr_vertex_t *b, const pvr_ver
         sVertCount += 3;
     }
     (void)sBadVerts;
+}
+
+static void emit_tri(const pvr_vertex_t *a, const pvr_vertex_t *b, const pvr_vertex_t *c)
+{
+    const XbState *s = &sStates[sCurState];
+    const pvr_vertex_t *in[3];
+    CV cv[3];
+    float zmax, w[3], zf[3];
+    int i;
+
+    if (s->skip)
+        return;
+    in[0] = a;
+    in[1] = b;
+    in[2] = c;
+    zmax = a->z;
+    if (b->z > zmax)
+        zmax = b->z;
+    if (c->z > zmax)
+        zmax = c->z;
+    if (!(zmax == zmax) || zmax <= 0.0f)
+    {
+        zmax = 0.0f;
+        w[0] = w[1] = w[2] = 1.0f;
+        zf[0] = zf[1] = zf[2] = 0.0f;
+    }
+    else
+    {
+        for (i = 0; i < 3; i++)
+        {
+            float z = in[i]->z;
+
+            if (!(z > zmax * 1e-4f))
+                z = zmax * 1e-4f;
+            zf[i] = z;
+            w[i] = zmax / z;                /* 1 for the nearest vertex; equal z gives w = 1 throughout */
+        }
+    }
+    for (i = 0; i < 3; i++)
+        make_cv(&cv[i], in[i], s, sUv16, zf[i], w[i]);
+    if (!s->gouraud)
+    {
+        /* flat: the strip's last vertex colours the triangle */
+        for (i = 0; i < 2; i++)
+            memcpy(cv[i].c, cv[2].c, sizeof(cv[2].c));
+    }
+    emit_split(s, cv, zmax);
 }
 
 static void vertex_in(const pvr_vertex_t *v)
