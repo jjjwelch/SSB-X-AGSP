@@ -49,3 +49,13 @@ AGSPGameTool app/data/ssbx/Super Smash Bros.arm; its logs showed ~60 fps in matc
 * ssbx.ini accepts `key=value` or bare words (`depth16 rgb565`, `renderwidth 640`). `headless` runs the game under
   qemu-arm with no GL (sanity test of startup/frame loop); check `readelf --dyn-syms` for unexpected UND symbols too.
 * Test package check before shipping: run it headless under qemu, and confirm no `undefined symbol` at load.
+
+### Clear texels in blended draws must not write depth (SSB Dream Land)
+Sprites drawn alpha-blended with depth writes on (stars in the Dream Land tree) hid whatever was drawn behind them inside the
+sprite's whole quad, because a fully clear texel still wrote depth. Symptom: opaque-looking triangles that come and go with
+camera angle. Fix in the fragment shader: textured draws that use alpha discard `a < 0.004`. Check for this on every port.
+
+### Status
+SSB-X ARM port: boots, plays at 45-57 fps, pads (DualSense/console), jump on Cross, Yoshi/Dream Land glitches fixed
+(user-confirmed test 8). Open: overdraw in heavy scenes (9-10 screens/frame) causes the 35-45 fps dips; converter
+(ssbx_conv.py) not yet run end to end.
