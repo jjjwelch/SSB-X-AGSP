@@ -38,3 +38,14 @@ AGSPGameTool app/data/ssbx/Super Smash Bros.arm; its logs showed ~60 fps in matc
 * No black border cropping (the game's own black inset was removed instead of zooming).
 * Audio: the Xbox port's software AICA (64 channels, Yamaha ADPCM/PCM, reverb) mixed on the CPU into ALSA "default".
 * Saves: VMU emulated in a save folder.
+
+## Lessons from the SSB rebuild (carry to every port)
+* **The console's libmali.so.1 does NOT export the DRM/GBM calls** SDL's KMSDRM driver makes (drmModeFreeResources, gbm_*...).
+  Without a shim the .arm dies at start: `symbol lookup error: undefined symbol: drmModeFreeResources`
+  (launch.log rc=127, in `<Game>.err`). Every port must compile `Platform/arm/drm_shim.c` (late-binds each drm*/gbm_* call
+  through dlsym on first use; copy it from star-fox-64-x-agsp). The link's own libmali stub only hides this at link time.
+* Link with `-Wl,--gc-sections` drops `ovlN_noload` sections; keep a retained pad word in each (`used, retain`) so
+  `__start_/__stop_` exist (zig's lld rejects `-z nostart-stop-gc`).
+* ssbx.ini accepts `key=value` or bare words (`depth16 rgb565`, `renderwidth 640`). `headless` runs the game under
+  qemu-arm with no GL (sanity test of startup/frame loop); check `readelf --dyn-syms` for unexpected UND symbols too.
+* Test package check before shipping: run it headless under qemu, and confirm no `undefined symbol` at load.
