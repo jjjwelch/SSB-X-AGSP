@@ -1318,7 +1318,65 @@ static struct
     uint32_t clipped;
 } sFill;
 
-static void fill_note(const CV *c)
+/* where the fill goes: area per (list, blend, depth write, texture), the top few logged with the fill line */
+#define NBUCK 256
+static struct { uint32_t key, tex, tris; double area; uint8_t used; } sBuck[NBUCK];
+
+static void buck_add(const XbState *s, double a)
+{
+    uint32_t key = (uint32_t)s->list | (uint32_t)s->blend_src << 4 | (uint32_t)s->blend_dst << 7 |
+                   (uint32_t)s->depth_write << 10 | (uint32_t)s->textured << 11 | (uint32_t)s->use_alpha << 12 |
+                   (uint32_t)s->rtt << 13;
+    uint32_t h = (key * 2654435761u ^ (uint32_t)s->tex * 40503u) % NBUCK, n;
+
+    for (n = 0; n < NBUCK; n++, h = (h + 1) % NBUCK)
+    {
+        if (!sBuck[h].used)
+        {
+            sBuck[h].used = 1;
+            sBuck[h].key = key;
+            sBuck[h].tex = (uint32_t)s->tex;
+        }
+        if (sBuck[h].key == key && sBuck[h].tex == (uint32_t)s->tex)
+        {
+            sBuck[h].area += a;
+            sBuck[h].tris++;
+            return;
+        }
+    }
+}
+
+static void buck_report(void)
+{
+    int top, k;
+
+    for (top = 0; top < 6; top++)
+    {
+        int best = -1;
+
+        for (k = 0; k < NBUCK; k++)
+            if (sBuck[k].used && (best < 0 || sBuck[k].area > sBuck[best].area))
+                best = k;
+        if (best < 0 || sBuck[best].area < 20.0)
+            break;
+        {
+            uint32_t key = sBuck[best].key, t = sBuck[best].tex, bytes = 0, j;
+
+            for (j = 0; j < TEX_SLOTS; j++)
+                if (sTex[j].used && sTex[j].tex == t)
+                    bytes = sTex[j].bytes;
+            arm_log("fill top%d: %.2f screens/frame, %u tris, list %u blend %u>%u zwrite %u %s tex %u (%u KB)%s%s\n", top + 1,
+                    sBuck[best].area / 600.0, sBuck[best].tris, key & 15, (key >> 4) & 7, (key >> 7) & 7, (key >> 10) & 1,
+                    ((key >> 11) & 1) ? "textured" : "flat", t, bytes >> 10, ((key >> 12) & 1) ? " alpha" : "",
+                    ((key >> 13) & 1) ? " rtt" : "");
+        }
+        sBuck[best].area = -1.0;
+        sBuck[best].used = 1;
+    }
+    memset(sBuck, 0, sizeof(sBuck));
+}
+
+static void fill_note(const CV *c, const XbState *st)
 {
     float x0 = c[0].p[0] / c[0].p[3], y0 = c[0].p[1] / c[0].p[3];
     float x1 = c[1].p[0] / c[1].p[3], y1 = c[1].p[1] / c[1].p[3];
@@ -1327,6 +1385,7 @@ static void fill_note(const CV *c)
 
     if (!(a == a) || a > 1e6f)
         a = 1e6f;
+    buck_add(st, a);
     sFill.tris++;
     sFill.area += a;
     if (a >= 0.25f)
@@ -1515,7 +1574,7 @@ static void emit_poly(const XbState *s, CV *poly, int n, float key)
         t3[0] = poly[0];
         t3[1] = poly[i + 1];
         t3[2] = poly[i + 2];
-        fill_note(t3);
+        fill_note(t3, s);
         sFrameTris++;
         if (translucent)
         {
@@ -1924,6 +1983,7 @@ static void fill_report(void)
             "%.2f screens, clipped %u, skipped polys %u, tex %u MB\n",
             sFill.tris, sFill.area, sFill.area / 600.0,
             sFill.big, sFill.huge, (double)sFill.largest, sFill.clipped, sSkippedPolys, sTexBytes >> 20);
+    buck_report();
     memset(&sFill, 0, sizeof(sFill));
     sSkippedPolys = 0;
     last = now;
