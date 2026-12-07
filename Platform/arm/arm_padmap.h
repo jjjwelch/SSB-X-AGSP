@@ -44,6 +44,7 @@ static const struct { const char *name; unsigned mask; } sActs[] = {
 #define NACT ((int)(sizeof(sActs) / sizeof(sActs[0])))
 static Map sMap[3];
 static int sMapsLoaded;
+static int sHaveButtonsFile;        /* a buttons.txt was read (its [ps4] section is in the console's own button numbers) */
 
 #include "padmap_default.inc"
 
@@ -132,6 +133,7 @@ static void load_maps(void) {
             }
         }
         parse_text(buf);
+        sHaveButtonsFile = 1;
         pm_log("pad: buttons.txt loaded (%d bytes)\n", (int)n);
     } else {
         pm_log("pad: no buttons.txt, built-in layout\n");

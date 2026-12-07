@@ -106,6 +106,11 @@ static void Rescan(void)
         s->kind = s->stock ? K_CONSOLE : (SDL_JoystickGetDeviceVendor(i) == 0x054c ? K_PS4 : K_PAD);
         if (SDL_IsGameController(i))
             s->gc = SDL_GameControllerOpen(i);
+        /* The built-in layout reads a DualSense by SDL's standard button names (Square = X, Cross = A, ...), the way
+         * the first build did and as every other pad is read; only a buttons.txt from the Game Tool's Controls tab
+         * speaks the [ps4] section's raw button numbers. */
+        if (s->kind == K_PS4 && s->gc && !sHaveButtonsFile)
+            s->kind = K_PAD;
         s->js = s->gc ? SDL_GameControllerGetJoystick(s->gc) : SDL_JoystickOpen(i);
         if (!s->js)
             continue;

@@ -92,7 +92,7 @@ void *sf64_drm_resolve(unsigned i)
     }
     if (!f)
     {
-        fprintf(stderr, "drm: %s not found in any console library\n", sNames[i]);
+        /* optional calls (gbm_bo_get_modifier, gbm_bo_get_plane_count) are absent on this console: SDL copes */
         f = (void *)missing_call;
     }
     sFn[i] = f;
