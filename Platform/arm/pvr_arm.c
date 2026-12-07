@@ -862,6 +862,8 @@ static const char kFS[] =
     "#endif\n"
     "#if ATEST\n"
     "  if (a < uRef) discard;\n"
+    "#elif USEALPHA\n"
+    "  if (a < 0.004) discard;   /* a clear texel must not write depth and hide what is drawn behind it */\n"
     "#endif\n"
     "#else\n"
     "  c = f.rgb; a = f.a;\n"
