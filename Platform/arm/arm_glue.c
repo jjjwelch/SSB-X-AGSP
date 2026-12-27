@@ -21,6 +21,7 @@
 #include <dc/maple.h>
 #include <kos/dbglog.h>
 #include "arm_glue.h"
+#include "arm_window.h"
 
 int main(int argc, char **argv);
 int ssb_main(int argc, char **argv);
@@ -250,11 +251,17 @@ uint64_t arm_now_ms(void)
 
 void arm_exit_now(void)
 {
+    static int quitting;
+
+    if (__atomic_exchange_n(&quitting, 1, __ATOMIC_ACQ_REL))    /* another thread is already at it */
+        for (;;)
+            pause();
+    arm_window_quit();                          /* the picture first */
     arm_save_flush();
     arm_perf_restore();
     arm_log("exit\n");
     arm_log_flush();
-    _exit(0);       /* SDL's DRM state is restored by the kernel when the process goes */
+    _exit(0);
 }
 
 /* ---- the SH-4 runs the game with its FPU flushing denormals to zero (FPSCR.DN); the VFP's FZ bit is the same rule
@@ -570,8 +577,8 @@ int main(int argc, char **argv)
 {
     static char *gameArgv[] = { "ssbx", NULL };
 
-    (void)argc;
-    (void)argv;
+    if (argc > 1 && strcmp(argv[1], "--hold-screen") == 0)
+        return arm_hold_screen(argc, argv);
     log_open();
     arm_fpu_setup();
     arm_perf_start();

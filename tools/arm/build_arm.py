@@ -7,7 +7,7 @@ KallistiOS the port uses. zig cc builds it for arm-linux-gnueabihf (glibc 2.29).
 
     python3 tools/arm/build_arm.py [-k] [-j N] [--file REGEX] [--no-link] [--sdl DIR] [--log objs_dry.log]
 """
-import argparse, concurrent.futures, glob, os, re, subprocess, sys, time, shlex
+import argparse, concurrent.futures, glob, os, re, subprocess, sys, time, shlex, zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "tools", "xbox"))
@@ -133,7 +133,7 @@ def build(jobs, keep, pat):
         if "Platform/arm/gen/tu" in src or src.startswith(PLAT):
             tag = os.path.relpath(src, ROOT).replace("/", "_")
         else:
-            tag = os.path.splitext(name)[0] + "_" + str(abs(hash(src)) % 9999)
+            tag = os.path.splitext(name)[0] + "_" + "%04d" % (zlib.crc32(os.path.relpath(src, ROOT).encode()) % 9999)
         o = os.path.join(OUT, "obj", os.path.splitext(tag)[0] + ".o")
         objlist.append(o)
         if pat and not re.search(pat, src): continue

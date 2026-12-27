@@ -2456,6 +2456,33 @@ void emit_vtx(pvr_vertex_t *pv, const ClipVtx *p)
     pv->oargb = oargb;
 }
 
+#ifdef TARGET_ARM
+/* The console: the vertex goes into the picture's vertex buffer, once, and its triangles name it by number (Platform/arm/gpu_arm.h). The
+ * arithmetic is emit_vtx's. */
+#include "gpu_arm.h"
+static inline __attribute__((always_inline)) unsigned gpu_vtx(const ClipVtx *p)
+{
+    const float vhw = gDCViewport.hw, vcx = gDCViewport.cx, vcy = gDCViewport.cy, vhh = gDCViewport.hh;
+    const float invw = 1.0f / p->cw;
+    uint32_t argb = p->argb, oargb = gOffsetARGB;
+    float z = gZOrtho ? gZBase + gZOrthoScale * (gZOrthoMax - p->cz * invw) : gZBase + gZBias * gZScale * invw;
+
+    if (gZBand)
+    {
+        if (z < gZBandLo)
+            z = gZBandLo;
+        else if (z > gZBandHi)
+            z = gZBandHi;
+    }
+    if (gDim != 256)
+    {
+        argb = dim_rgb(argb);
+        oargb = dim_rgb(oargb);
+    }
+    return gpu_vertex(p->cx * invw * vhw + vcx, vcy - p->cy * invw * vhh, z, p->u, p->v, argb, oargb, gZPaintStep > 0.0f);
+}
+#endif
+
 static void emit_tri(const ClipVtx *p0, const ClipVtx *p1, const ClipVtx *p2)
 {
     pvr_vertex_t pv[3];
@@ -2575,7 +2602,11 @@ static inline int tri_culled(const Fighter *f, int v0, int v1, int v2, float dir
  * than VCACHE_MAX just takes the old path. Kirby's pack is the largest at
  * 2107. */
 #define VCACHE_MAX 2560
+#ifdef TARGET_ARM
+static uint16_t sVC[VCACHE_MAX];        /* the vertex's number in the picture */
+#else
 static pvr_vertex_t sVC[VCACHE_MAX] __attribute__((aligned(32)));
+#endif
 static uint16_t sVCStamp[VCACHE_MAX];
 static uint8_t sVCIn[VCACHE_MAX];
 static uint16_t sVCGen;
@@ -2611,13 +2642,23 @@ static inline int vcache_get(const BatchCtx *c, int vi)
                 }
             }
             flags |= inside << 1;
+#ifdef TARGET_ARM
+            sVC[vi] = (uint16_t)gpu_vtx(&cv);
+#else
             emit_vtx(&sVC[vi], &cv);
+#endif
         }
         sVCIn[vi] = (uint8_t)flags;
         sVCStamp[vi] = sVCGen;
     }
     return sVCIn[vi];
 }
+
+#ifdef TARGET_ARM
+/* the second tile of a cross-fade drawn in one pass (draw_batches_impl), its share and how far its coordinates are from the first's */
+static const pvr_poly_hdr_t *sFadeHdr;
+static float sFadeShare, sFadeDu, sFadeDv;
+#endif
 
 static void draw_batch(Fighter *f, const FPackBatch *b,
                        const pvr_poly_hdr_t *hdr, const Material *mat,
@@ -2654,6 +2695,12 @@ static void draw_batch(Fighter *f, const FPackBatch *b,
 
     gOffsetARGB = fold ? 0 : mat->offset;
     pvr_prim(hdr, sizeof(*hdr));
+#ifdef TARGET_ARM
+    if (sFadeHdr != NULL)
+        gpu_crossfade((const uint32_t *)sFadeHdr, sFadeShare, sFadeDu, sFadeDv);
+    if (gGpu.m == NULL)
+        return;
+#endif
 
     /* the whole fighter's alpha (Fighter.alpha_cut), 255 -> 256 */
     if (f->alpha_cut != 0)
@@ -2741,6 +2788,11 @@ static void draw_batch(Fighter *f, const FPackBatch *b,
                 DBPERF_LAP(DBP_SHADE);
                 if ((in0 & in1 & in2 & 3) == 3)
                 {
+#ifdef TARGET_ARM
+                    gpu_tri(sVC[v0], sVC[v1], sVC[v2]);
+                    gTris++;
+                    continue;
+#else
                     pvr_vertex_t pv[3];
 
                     pv[0] = sVC[v0];
@@ -2754,6 +2806,7 @@ static void draw_batch(Fighter *f, const FPackBatch *b,
 #endif
                     DBPERF_LAP(DBP_EMIT);
                     continue;
+#endif
                 }
             }
             for (k = 0; k < 3; k++)
@@ -2766,8 +2819,23 @@ static void draw_batch(Fighter *f, const FPackBatch *b,
             DBPERF_LAP(DBP_CLIP);
             if (n < 3)
                 continue;
+#ifdef TARGET_ARM
+            {
+                unsigned v0 = gpu_vtx(&poly[0]), va = gpu_vtx(&poly[1]);
+
+                for (k = 2; k < n; k++)
+                {
+                    unsigned vb = gpu_vtx(&poly[k]);
+
+                    gpu_tri(v0, va, vb);
+                    gTris++;
+                    va = vb;
+                }
+            }
+#else
             for (k = 1; k + 1 < n; k++)
                 emit_tri(&poly[0], &poly[k], &poly[k + 1]);
+#endif
             DBPERF_LAP(DBP_EMIT);
         }
     }
@@ -2916,6 +2984,16 @@ static uint32_t draw_batches_impl(Fighter *f, int want_list)
             pvr_poly_hdr_t h __attribute__((aligned(32)));
 
             lf = (lf < 0.0f) ? 0.0f : (lf > 1.0f) ? 1.0f : lf;
+#ifdef TARGET_ARM
+            /* both tiles read in one pass: the colour is tile A's, the alpha a*(1 - lfrac) + b*lfrac */
+            sFadeHdr = &f->hdr_mobj[i][fb * 2 + 1];
+            sFadeShare = lf;
+            sFadeDu = mc->du - mc->du0;
+            sFadeDv = mc->dv - mc->dv0;
+            draw_batch(f, b, &f->hdr_mobj[i][fa * 2 + 1], &mat, mc->du0, mc->dv0, 256);
+            sFadeHdr = NULL;
+            continue;
+#endif
             fade = (int)(lf * 256.0f);
             for (k = 0; k < 3; k++)
             {

@@ -1204,6 +1204,10 @@ void syTaskmanStartTask(SYTaskmanSetup *tsetup)
  * Returns TRUE on a tic that drew. syTaskmanRunTask below is the loop
  * around it; a caller that drives its own tics -- the host test -- calls
  * this directly. */
+#ifdef TARGET_ARM
+void arm_game_step(void);
+int gpu_step_late(void);
+#endif
 sb32 syTaskmanRunFrame(void)
 {
     OSTime start = osGetTime();
@@ -1228,8 +1232,17 @@ sb32 syTaskmanRunFrame(void)
     sSYSchedulerTicCount++;
     dSYTaskmanUpdateTimeDelta = (u32)(osGetTime() - start);
 
+#ifdef TARGET_ARM
+    arm_game_step();
+#endif
     if ((syTaskmanCheckBreakLoop() == FALSE) &&
-        (dSYTaskmanUpdateCount % sSYTaskmanFrameInterval == 0))
+        (dSYTaskmanUpdateCount % sSYTaskmanFrameInterval == 0)
+#ifdef TARGET_ARM
+        /* The console: a step is a sixtieth of a second of the game. When a picture took longer than that, the next step is made without
+         * one, so the game keeps its speed (Platform/arm/gpu_draw_arm.c). */
+        && !gpu_step_late()
+#endif
+       )
     {
         start = osGetTime();
 

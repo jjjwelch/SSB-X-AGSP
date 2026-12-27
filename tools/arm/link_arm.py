@@ -50,6 +50,7 @@ if r.returncode:
     if not undef: print("\n".join(lines[:40]))
     open(os.path.join(work, "link.log"), "w").write(r.stderr)
     sys.exit(1)
+open(os.path.join(os.path.dirname(out), "objs.txt"), "w").write("\n".join(objs + extra))     # for tools/arm/test/link_test.py
 import shutil; shutil.copy2(out, out + ".unstripped")
 subprocess.run(["arm-linux-gnueabihf-strip", out], capture_output=True)
 print("linked", out, os.path.getsize(out))
