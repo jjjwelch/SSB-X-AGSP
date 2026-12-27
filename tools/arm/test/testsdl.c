@@ -58,8 +58,8 @@ static void vpad(int pad) {
     for (int i = 0; i < vn; i++) if (vl[i].p == pad && gTestSwaps >= vl[i].a && gTestSwaps < vl[i].b) { vm |= vl[i].m; for (int k = 0; k < 4; k++) if (vl[i].x[k]) vx[k] = vl[i].x[k]; } }
 Uint32 TS_WasInit(Uint32 f) { return f; }
 int TS_NumJoysticks(void) { vpad(0); return vpads; }
-const char* TS_JoystickNameForIndex(int i) { return "test pad"; }
-Uint16 TS_JoystickGetDeviceVendor(int i) { return 1; } Uint16 TS_JoystickGetDeviceProduct(int i) { return 1; }
+const char* TS_JoystickNameForIndex(int i) { return i < env("SB_STOCK", 0) ? "ShanWan Twin USB Joystick" : "test pad"; }
+Uint16 TS_JoystickGetDeviceVendor(int i) { return i < env("SB_STOCK", 0) ? 0x20bc : 1; } Uint16 TS_JoystickGetDeviceProduct(int i) { return 1; }
 SDL_bool TS_IsGameController(int i) { return SDL_TRUE; }
 SDL_GameController* TS_GameControllerOpen(int i) { return (SDL_GameController*)(intptr_t)(i + 1); }
 void TS_GameControllerClose(SDL_GameController* g) {} void TS_JoystickClose(SDL_Joystick* g) {} void TS_JoystickUpdate(void) {}

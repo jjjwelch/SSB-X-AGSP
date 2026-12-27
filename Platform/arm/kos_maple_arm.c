@@ -14,7 +14,7 @@
  * presses Attack and snaps the stick to full tilt for a few frames, in the direction held (or the way the fighter last
  * faced). The second stick does the same past 60% of its travel and keeps Attack held while it stays there.
  *
- * Every pad is a player: the i-th pad SDL reports is port i. Jump pack: each pad's rumble. Memory card: port A unit 2
+ * Every pad is a player: the ones plugged in or paired come first, in SDL's order, then the console's own two (always listed first by the system). Jump pack: each pad's rumble. Memory card: port A unit 2
  * always (the save folder, kos_vmu_arm.c). */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
@@ -117,6 +117,17 @@ static void Rescan(void)
         s->id = SDL_JoystickInstanceID(s->js);
         sSrcN++;
     }
+    /* player 1 is the first pad that isn't the console's own; those follow */
+    {
+        Src tmp[MAXSRC];
+        int k, m = 0;
+
+        for (k = 0; k < sSrcN; k++)
+            if (!sSrc[k].stock) tmp[m++] = sSrc[k];
+        for (k = 0; k < sSrcN; k++)
+            if (sSrc[k].stock) tmp[m++] = sSrc[k];
+        memcpy(sSrc, tmp, sizeof(Src) * sSrcN);
+    }
     if (sSeen != n)
     {
         arm_log("pad: %d joystick(s) seen\n", n);
@@ -125,6 +136,8 @@ static void Rescan(void)
                     SDL_JoystickNameForIndex(i) ? SDL_JoystickNameForIndex(i) : "?", SDL_JoystickGetDeviceVendor(i),
                     SDL_JoystickGetDeviceProduct(i), SDL_IsGameController(i) ? 1 : 0,
                     IsStock(i) ? "[console]" : (SDL_JoystickGetDeviceVendor(i) == 0x054c ? "[ps4]" : "[pad]"));
+        for (i = 0; i < sSrcN; i++)
+            arm_log("pad: player %d is #%d\n", i + 1, sSrc[i].idx);
         sSeen = n;
     }
 }
@@ -362,16 +375,6 @@ void *maple_dev_status(maple_device_t *dev)
     st->buttons = b;
     st->joyx = sx;
     st->joyy = sy;       /* maple: +y down, as SDL's axes */
-    {
-        static uint32_t last[PADS];
-
-        if (b != last[dev->port])
-        {
-            arm_log("pad: port %d buttons now 0x%04x (match %d, battle %d, scene %d, status %d) [test11]\n", dev->port, b, match, InBattleScene(),
-                    (int)gSCManagerSceneData.scene_curr, gSCManagerBattleState != NULL ? (int)gSCManagerBattleState->game_status : -1);
-            last[dev->port] = b;
-        }
-    }
     (void)k;
     return st;
 }

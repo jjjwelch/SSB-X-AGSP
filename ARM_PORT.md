@@ -77,10 +77,12 @@ The Dreamcast code no longer runs on an imitation of the PowerVR; what follows r
 * **Coroutines**: `arm_co_switch` (registers only) in place of swapcontext, which makes system calls. The music thread sleeps between looks.
 * **Fighters** (`src/dc/fighter.c`, `mtx.h`, `ftshade.h`): vertex and matrix maths with NEON on ARM.
 * **Start and end** (`arm_window.c`): the console's own LOADING picture while it starts, and a small helper that keeps the screen until RetroArch is back.
+* **Players**: the pads that aren't the console's own come first (the system lists the two built-in ones before them). `SB_PADS=3 SB_STOCK=2` tests it.
 * **Testing** (`tools/arm/test`): `link_test.py` links the console program with an off-screen GL for qemu-arm. SB_SCENE/SB_STAGE/SB_KINDS boot a scene,
   SB_SHOT=every:from:to saves pictures (compare old and new builds), SB_PACE=n is a 60 Hz display on which a picture takes n beats,
   SB_HOME=n holds Home from picture n. `#define DB_BOSS_TOUR` in sc1pgameboss.c plays the boss stage's backgrounds.
 
 ### Status
+Plays on the console (December 27): 56-60 pictures a second in matches at 640x480 and at 1280x720, the game at full speed; clean way back to RetroArch.
 Pictures equal to the old version's (0.00-0.03 % of the pixels) in all VS stages, menus, 1P matches, results, credits and the opening film, apart from
-the pieces listed above that were missing before. Not yet confirmed on the console.
+the pieces listed above that were missing before.
