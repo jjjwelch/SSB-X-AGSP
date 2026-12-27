@@ -1968,6 +1968,24 @@ static void fighter_frame_impl(Fighter *f, const float *mv, const float *proj,
             end = pt->vert_first;
             next = pt->vert_first + pt->vert_count;
         }
+#ifdef TARGET_ARM
+        while (i < end)                 /* a joint's vertices, with its matrix's columns held */
+        {
+            const int j = f->verts[i].joint;
+            float32x4x4_t m;
+
+            mtx_load3(proj, mv, f->mtx[j]);
+            m = vld4q_f32(gMtxActive);
+            for (; i < end && f->verts[i].joint == j; i++)
+            {
+                const FPackVtx *v = &f->verts[i];
+                float32x4_t s = vaddq_f32(vmulq_n_f32(m.val[0], v->x), vmulq_n_f32(m.val[1], v->y));
+
+                __builtin_prefetch(v + 4);
+                vst1q_f32(f->vclip[i], vaddq_f32(vaddq_f32(s, vmulq_n_f32(m.val[2], v->z)), m.val[3]));
+            }
+        }
+#endif
         for (; i < end; i++)
         {
             const FPackVtx *v = &f->verts[i];
@@ -2986,6 +3004,7 @@ static uint32_t draw_batches_impl(Fighter *f, int want_list)
             lf = (lf < 0.0f) ? 0.0f : (lf > 1.0f) ? 1.0f : lf;
 #ifdef TARGET_ARM
             /* both tiles read in one pass: the colour is tile A's, the alpha a*(1 - lfrac) + b*lfrac */
+            gGpuGhost = 1;
             sFadeHdr = &f->hdr_mobj[i][fb * 2 + 1];
             sFadeShare = lf;
             sFadeDu = mc->du - mc->du0;
@@ -3044,9 +3063,16 @@ static uint32_t draw_batches_impl(Fighter *f, int want_list)
         }
         /* Tile 0's own scroll (FPackMObjSub.uv0_base), zero for every
          * MObj whose script leaves trau/trav alone. */
+#ifdef TARGET_ARM
+        /* an effect's or a projectile's; a stage's leaves and signs have hard-edged pictures and hide what is behind them */
+        gGpuGhost = own == FPACK_LIST_TR && ((f->hd->name[0] == 'E' && f->hd->name[1] == 'F') || (f->hd->name[0] == 'W' && f->hd->name[1] == 'P'));
+#endif
         if (pass_a)
             draw_batch(f, b, hdr, &mat, (mc != NULL) ? mc->du0 : 0.0f,
                        (mc != NULL) ? mc->dv0 : 0.0f, 256);
+#ifdef TARGET_ARM
+        gGpuGhost = 1;
+#endif
         if (pass_b)
         {
             int fr = (mc->tex2 >= (uint16_t)ms->tex_count) ? ms->tex_count - 1
@@ -3063,6 +3089,9 @@ static uint32_t draw_batches_impl(Fighter *f, int want_list)
                            mc->du, mc->dv, fade);
         }
     }
+#ifdef TARGET_ARM
+    gGpuGhost = 0;
+#endif
     return gTris;
 }
 

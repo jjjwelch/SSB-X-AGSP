@@ -51,6 +51,10 @@ _Static_assert(__alignof__(mtx4_t) == 8,
 #if MTX_BACKEND == MTX_BACKEND_SH4ZAM
 #include <sh4zam/shz_sh4zam.h>
 #endif
+#ifdef TARGET_ARM
+/* the console: the scalar backend's sums, in its order (the same bits), four at a time */
+#include <arm_neon.h>
+#endif
 
 /* out = a * b. Aliasing is allowed: the render core passes t for both. */
 static inline void mtx_mul(float *out, const float *a, const float *b)
@@ -59,6 +63,20 @@ static inline void mtx_mul(float *out, const float *a, const float *b)
     /* XMTRX = b_transposed * a_transposed, stored back as (a*b)_transposed,
      * which read row-major is a*b. Hence the swap. */
     shz_xmtrx_load_apply_store_unaligned_4x4(out, b, a);
+#elif defined(TARGET_ARM)
+    const float32x4_t b0 = vld1q_f32(b), b1 = vld1q_f32(b + 4), b2 = vld1q_f32(b + 8), b3 = vld1q_f32(b + 12);
+    float32x4_t t[4];
+    int r;
+
+    for (r = 0; r < 4; r++)
+    {
+        float32x4_t s = vaddq_f32(vmulq_n_f32(b0, a[r * 4]), vmulq_n_f32(b1, a[r * 4 + 1]));
+
+        s = vaddq_f32(s, vmulq_n_f32(b2, a[r * 4 + 2]));
+        t[r] = vaddq_f32(s, vmulq_n_f32(b3, a[r * 4 + 3]));
+    }
+    for (r = 0; r < 4; r++)
+        vst1q_f32(out + r * 4, t[r]);
 #else
     float t[16];
     int r, c;

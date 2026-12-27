@@ -73,10 +73,10 @@ Sint16 TS_GameControllerGetAxis(SDL_GameController* g, SDL_GameControllerAxis a)
 Sint16 TS_JoystickGetAxis(SDL_Joystick* j, int a) { return a < 4 ? TS_GameControllerGetAxis((SDL_GameController*)j, a) : 0; }
 Uint8 TS_GameControllerGetButton(SDL_GameController* g, SDL_GameControllerButton b) { vpad((int)(intptr_t)g - 1); return b < 21 && vm >> b & 1; }
 int TS_JoystickRumble(SDL_Joystick* j, Uint16 a, Uint16 b, Uint32 ms) { return 0; }
-/* frames that are not saved are not drawn (the draw calls return at once), unless SB_DRAWALL=1 */
+/* frames that are not saved are not drawn (the draw calls return at once), unless SB_DRAWALL=1, or from swap SB_DRAWFROM on */
 static int every, from, to = 1 << 30, ini, last, heat; static const char* dir;
 static void setup(void) { if (ini) return; ini = 1; const char* e = getenv("SB_SHOT"); if (e) sscanf(e, "%d:%d:%d", &every, &from, &to); dir = getenv("SB_SHOTDIR"); if (!dir) dir = "."; last = env("SB_FRAMES", 0); heat = env("SB_HEAT", 0); }
-int gTestDraw(void) { static int all = -1; if (all < 0) { setup(); all = getenv("SB_DRAWALL") != 0; } return all || (every && gTestSwaps >= from && gTestSwaps <= to && (gTestSwaps - from) % every == 0); }
+int gTestDraw(void) { static int all = -1; static int df; if (all < 0) { setup(); all = getenv("SB_DRAWALL") != 0; df = env("SB_DRAWFROM", 1 << 30); } if (gTestSwaps >= df) return 1; return all || (every && gTestSwaps >= from && gTestSwaps <= to && (gTestSwaps - from) % every == 0); }
 static long nCalls, nVerts, nPrg, nTex, nUp, nBuf;
 static void (*rDA)(GLenum, GLint, GLsizei); static void (*rDE)(GLenum, GLsizei, GLenum, const void*); static void (*rCl)(GLbitfield); static void (*rUse)(GLuint); static void (*rBT)(GLenum, GLuint);
 static void (*rSS)(GLuint, GLsizei, const GLchar* const*, const GLint*); static void (*rEn)(GLenum); static void (*rDi)(GLenum); static void (*rBF)(GLenum, GLenum); static void (*rFB)(GLenum, GLuint); static void (*rCC)(GLfloat, GLfloat, GLfloat, GLfloat);

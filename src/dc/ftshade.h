@@ -5,6 +5,9 @@
 #ifndef SSB_DC_FTSHADE_H
 #define SSB_DC_FTSHADE_H
 
+#ifdef TARGET_ARM
+#include <arm_neon.h>
+#endif
 #include <stdint.h>
 
 /* lb/lbcommon.c:321,340 -- the game's 4096-step table trigonometry,
@@ -46,6 +49,17 @@ static inline uint32_t ft_shade_lit(const float *base, const float *amb,
                                     const float *dif, float d,
                                     uint32_t alpha)
 {
+#ifdef TARGET_ARM
+    /* the console: the same sums for the three channels at once */
+    const float32x4_t b = vcombine_f32(vld1_f32(base), vld1_lane_f32(base + 2, vdup_n_f32(0.0f), 0));
+    const float32x4_t a = vcombine_f32(vld1_f32(amb), vld1_lane_f32(amb + 2, vdup_n_f32(0.0f), 0));
+    const float32x4_t f = vcombine_f32(vld1_f32(dif), vld1_lane_f32(dif + 2, vdup_n_f32(0.0f), 0));
+    const float32x4_t v = vminq_f32(vaddq_f32(a, vmulq_n_f32(f, d < 0.0f ? 0.0f : d)), vdupq_n_f32(1.0f));
+    const int32x4_t i = vcvtq_s32_f32(vaddq_f32(vmulq_n_f32(vmulq_f32(b, v), 255.0f), vdupq_n_f32(0.5f)));
+    const uint8x8_t o = vrev32_u8(vqmovn_u16(vcombine_u16(vqmovun_s32(i), vdup_n_u16(0))));     /* 0 b g r, the lowest first */
+
+    return (alpha << 24) | vget_lane_u32(vreinterpret_u32_u8(o), 0) >> 8;
+#endif
     float s[3];
     int c;
 

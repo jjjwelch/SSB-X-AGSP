@@ -608,7 +608,7 @@ static Hdr sHdr[HDR_SLOTS];
 static uint32_t sHdrN;
 
 static int sList = -1;                  /* 0 opaque, 1 punch-through, 2 translucent, -1 none is open */
-static uint32_t sListId;
+int gGpuGhost;
 static uint16_t sSeg;                   /* counts the places in the opaque lists that drawing can't be moved across */
 static int sSegHeld;                    /* the last triangles had to keep their place */
 
@@ -620,7 +620,7 @@ static void hdr_read(Hdr *h)
     memset(m, 0, sizeof(*m));
     h->e = NULL;
     h->nothing = 0;
-    m->list = (uint8_t)h->list;
+    m->list = (uint8_t)(h->list & 3);
     m->tex = m->tex2 = -1;
     m->cmp = (uint8_t)((m1 >> 29) & 7);
     m->cull = (uint8_t)((m1 >> 27) & 3);
@@ -656,6 +656,10 @@ static void hdr_read(Hdr *h)
             else { m->textured = m->offset = 0; h->e = NULL; }  /* drawn in its vertex colours, as a fallback */
         }
     }
+    /* The PVR sorts the translucent list by itself and compares its depths "nearer or equal", whatever the header asks for: the second layer of
+     * a cross-fade is at exactly the first one's depth. */
+    if (m->list == 2 && m->cmp == 4) m->cmp = 6;
+    if (h->list & 4) m->write = 0;
     m->loose = m->list < 2 && m->write && (m->cmp == 4 || m->cmp == 6) && m->src == 1 && m->dst == 0;
     /* drawn over whatever is there, and nothing over it: the border */
 }
@@ -676,13 +680,14 @@ static void mat_use(const GpuMat *m)
 
 static Hdr *hdr_find(const uint32_t *w)
 {
-    uint32_t k = (w[0] ^ w[1] * 31) * 2654435761u ^ w[2] * 2246822519u ^ w[3] * 3266489917u ^ (uint32_t)sList * 668265263u, stamp = __atomic_load_n(&sStamp, __ATOMIC_RELAXED);
+    const uint32_t list = (uint32_t)sList | (sList == 2 && gGpuGhost ? 4 : 0);
+    uint32_t k = (w[0] ^ w[1] * 31) * 2654435761u ^ w[2] * 2246822519u ^ w[3] * 3266489917u ^ list * 668265263u, stamp = __atomic_load_n(&sStamp, __ATOMIC_RELAXED);
     Hdr *h;
 
     for (k = (k ^ k >> 15) & (HDR_SLOTS - 1);; k = (k + 1) & (HDR_SLOTS - 1))
     {
         h = &sHdr[k];
-        if (!h->used || (h->w[3] == w[3] && h->w[2] == w[2] && h->w[1] == w[1] && h->w[0] == w[0] && h->list == (uint32_t)sList)) break;
+        if (!h->used || (h->w[3] == w[3] && h->w[2] == w[2] && h->w[1] == w[1] && h->w[0] == w[0] && h->list == list)) break;
     }
     if (!h->used)
     {
@@ -690,7 +695,7 @@ static Hdr *hdr_find(const uint32_t *w)
         sHdrN++;
         h->used = 1;
         memcpy(h->w, w, 16);
-        h->list = (uint32_t)sList;
+        h->list = list;
         h->stamp = stamp - 1;
         h->frame = sFrame - 1;
     }
@@ -742,6 +747,72 @@ const float gGpuDepthA[4] = { DA(0.0, 0.10, 0.0, 3.3e-5), DA(0.10, 0.60, 3.3e-5,
 const float gGpuDepthB[4] = { DB(0.0, 0.10, 0.0, 3.3e-5), DB(0.10, 0.60, 3.3e-5, 0.05), DB(0.60, 0.95, 0.05, 8.0), DB(0.95, 1.0, 8.0, 1.0e4) };
 
 static uint32_t sTris;
+static float sWhole;                    /* the nearest z of the triangle that pieces are being cut from; 0 none is */
+
+static unsigned on_edge(unsigned a, unsigned b, float t)    /* the point t of the way along a..b, a line on the screen */
+{
+    const GpuAux p = gGpu.aux[a], q = gGpu.aux[b];
+    const GpuVtx s = gGpu.f->v[a], e = gGpu.f->v[b];
+    /* 1/w is straight on the screen; what goes with the texture is straight in space */
+    const float z = p.z + (q.z - p.z) * t, k = t * q.z / z;
+    uint32_t col = 0, ofs = 0;
+    int i;
+
+    for (i = 0; i < 32; i += 8)
+    {
+        const float c0 = (float)(s.col >> i & 255), c1 = (float)(e.col >> i & 255), o0 = (float)(s.ofs >> i & 255), o1 = (float)(e.ofs >> i & 255);
+
+        col |= (uint32_t)(c0 + (c1 - c0) * k + 0.5f) << i;
+        ofs |= (uint32_t)(o0 + (o1 - o0) * k + 0.5f) << i;
+    }
+    return gpu_vertex(p.sx + (q.sx - p.sx) * t, p.sy + (q.sy - p.sy) * t, z, (s.u + (e.u - s.u) * k) / gGpu.m->us, (s.v + (e.v - s.v) * k) / gGpu.m->vs, col, ofs,
+                      s.w == 1.0f && e.w == 1.0f && p.z == q.z);
+}
+
+static float nearest(unsigned a, unsigned b, unsigned c)
+{
+    const float x = gGpu.aux[a].z, y = gGpu.aux[b].z, z = gGpu.aux[c].z;
+
+    return x > y ? (x > z ? x : z) : y > z ? y : z;
+}
+
+/* One that reaches more than a screen's width past the screen's edge is cut there first: depth over a triangle many screens large isn't exact */
+static void tri_guard(unsigned a, unsigned b, unsigned c, float w, float h)
+{
+    unsigned p[10] = { a, b, c }, o[10];
+    int n = 3, m, side, i;
+
+    if (gGpu.f->nv + 32 > GPU_MAX_VERTS) { gGpu.dropped++; return; }
+    for (side = 0; side < 4 && n >= 3; side++)
+    {
+        for (m = i = 0; i < n; i++)
+        {
+            const unsigned v = p[i], u = p[(i + 1) % n];
+            const float size = side < 2 ? w : h, cv = side < 2 ? gGpu.aux[v].sx : gGpu.aux[v].sy, cu = side < 2 ? gGpu.aux[u].sx : gGpu.aux[u].sy;
+            const float dv = side & 1 ? 2.0f * size - cv : cv + size, du = side & 1 ? 2.0f * size - cu : cu + size;     /* >= 0: this side of the cut */
+
+            if (dv >= 0.0f) o[m++] = v;
+            if ((dv >= 0.0f) != (du >= 0.0f))
+            {
+                const unsigned x = on_edge(v, u, dv / (dv - du));
+
+                /* (exactly there, or the next look would cut it again) */
+                if (side < 2) gGpu.aux[x].sx = side & 1 ? 2.0f * size : -size;
+                else gGpu.aux[x].sy = side & 1 ? 2.0f * size : -size;
+                o[m++] = x;
+            }
+        }
+        memcpy(p, o, sizeof(p));
+        n = m;
+    }
+    {
+        const float was = sWhole;
+
+        if (was == 0.0f) sWhole = nearest(a, b, c);
+        for (i = 1; i + 1 < n; i++) gpu_tri_out(p[0], p[i], p[i + 1]);
+        sWhole = was;
+    }
+}
 
 void gpu_tri_out(unsigned a, unsigned b, unsigned c)
 {
@@ -756,13 +827,15 @@ void gpu_tri_out(unsigned a, unsigned b, unsigned c)
         (p->sx > w && q->sx > w && r->sx > w) || (p->sy > h && q->sy > h && r->sy > h)) return;
     area = (q->sx - p->sx) * (r->sy - p->sy) - (r->sx - p->sx) * (q->sy - p->sy);       /* y down: > 0 is clockwise on the screen */
     if (area == 0.0f || (m->cull == PVR_CULLING_CCW && area < 0.0f) || (m->cull == PVR_CULLING_CW && area > 0.0f)) return;
+#define FAR_OUT(v) ((v)->sx < -w || (v)->sx > 2.0f * w || (v)->sy < -h || (v)->sy > 2.0f * h)
+    if (__builtin_expect(FAR_OUT(p) || FAR_OUT(q) || FAR_OUT(r), 0)) { tri_guard(a, b, c, w, h); return; }
     sTris++;
     if (m->list == 2)
     {
         GpuTri *t = &f->tri[f->ntri];
 
         if (f->ntri >= GPU_MAX_TRIS) { gGpu.dropped++; return; }
-        t->key = z; t->mat = gGpu.mi; t->i[0] = (uint16_t)a; t->i[1] = (uint16_t)b; t->i[2] = (uint16_t)c;
+        t->key = sWhole > 0.0f ? sWhole : z; t->mat = gGpu.mi; t->i[0] = (uint16_t)a; t->i[1] = (uint16_t)b; t->i[2] = (uint16_t)c;
         f->ntri++;
         return;
     }
@@ -787,24 +860,12 @@ void gpu_tri_out(unsigned a, unsigned b, unsigned c)
     }
 }
 
-static unsigned between(unsigned a, unsigned b, float z)        /* the point of a..b (a line on the screen) where the depth is z */
+static unsigned between(unsigned a, unsigned b, float z)        /* where the depth is z */
 {
-    const GpuAux p = gGpu.aux[a], q = gGpu.aux[b];
-    const GpuVtx s = gGpu.f->v[a], e = gGpu.f->v[b];
-    const float t = (z - p.z) / (q.z - p.z);
-    /* 1/w is straight on the screen; what goes with the texture is straight in space */
-    const float k = t * q.z / z;
-    uint32_t col = 0, ofs = 0;
-    int i;
+    const unsigned n = on_edge(a, b, (z - gGpu.aux[a].z) / (gGpu.aux[b].z - gGpu.aux[a].z));
 
-    for (i = 0; i < 32; i += 8)
-    {
-        const float c0 = (float)(s.col >> i & 255), c1 = (float)(e.col >> i & 255), o0 = (float)(s.ofs >> i & 255), o1 = (float)(e.ofs >> i & 255);
-
-        col |= (uint32_t)(c0 + (c1 - c0) * k + 0.5f) << i;
-        ofs |= (uint32_t)(o0 + (o1 - o0) * k + 0.5f) << i;
-    }
-    return gpu_vertex(p.sx + (q.sx - p.sx) * t, p.sy + (q.sy - p.sy) * t, z, (s.u + (e.u - s.u) * k) / gGpu.m->us, (s.v + (e.v - s.v) * k) / gGpu.m->vs, col, ofs, 0);
+    gGpu.aux[n].z = z;
+    return n;
 }
 
 void gpu_tri_cut(unsigned a, unsigned b, unsigned c)
@@ -812,6 +873,7 @@ void gpu_tri_cut(unsigned a, unsigned b, unsigned c)
     unsigned p[8] = { a, b, c }, n = 3, i, s;
 
     if (gGpu.f->nv + 64 > GPU_MAX_VERTS) { gGpu.dropped++; return; }
+    sWhole = nearest(a, b, c);
     for (s = 0; s < 4 && n >= 3; s++)           /* the part of it in each piece of the depth map */
     {
         unsigned lo[8], hi[8], nl = 0, nh = 0;
@@ -842,6 +904,7 @@ void gpu_tri_cut(unsigned a, unsigned b, unsigned c)
         memcpy(p, hi, sizeof(hi));
         n = nh;
     }
+    sWhole = 0.0f;
 }
 
 /* ================================================================ pvr_prim */

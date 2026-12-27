@@ -63,6 +63,8 @@ extern struct GpuBuild {
     uint32_t dropped;
 } gGpu;
 
+extern int gGpuGhost;                   /* what is drawn in the translucent list now is see-through itself: its depth isn't written, as on the N64
+                                         * (a solid model drawn in that list, a menu's, has to hide its own far side) */
 void gpu_material(const uint32_t *hdr);                                 /* a polygon header's four words */
 void gpu_crossfade(const uint32_t *hdrB, float lf, float du, float dv); /* the header before it, faded into this one's texture */
 void gpu_tri_cut(unsigned a, unsigned b, unsigned c);                   /* across an edge of the depth map */
