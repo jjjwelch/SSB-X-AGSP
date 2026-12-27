@@ -212,7 +212,11 @@ static void *bgm_thread(void *arg)
         }
 #endif
 
+#ifdef TARGET_ARM
+        thd_sleep(4);           /* its frames are 16 ms and 5.75: a thousand wake-ups a second cost more than the work */
+#else
         thd_sleep(1);
+#endif
     }
     return NULL;
 }

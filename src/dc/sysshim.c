@@ -259,8 +259,30 @@ s32 osRecvMesg(OSMesgQueue *mq, OSMesg *msg, s32 flag)
 
 #define OSSHIM_STACK_SIZE (16 * 1024)
 
+#if defined(TARGET_ARM) && defined(SY_UCTX)
+/* The console: the switch itself, without the two system calls (the signal mask) glibc's swapcontext makes at each one. */
+typedef struct { void *sp; struct { void *ss_sp; size_t ss_size; } uc_stack; void *uc_link; } ArmCo;
+void arm_co_switch(void **save, void *to);
+__asm__(".arm\n.text\n.align 2\n.global arm_co_switch\n.type arm_co_switch,%function\narm_co_switch:\n"
+        " push {r4-r11,lr}\n vpush {d8-d15}\n str sp,[r0]\n mov sp,r1\n vpop {d8-d15}\n pop {r4-r11,pc}\n");
+static void arm_co_make(ArmCo *c, void (*entry)(void))
+{
+    uint32_t *top = (uint32_t *)(((uintptr_t)c->uc_stack.ss_sp + c->uc_stack.ss_size) & ~(uintptr_t)7);
+
+    memset(top - 25, 0, 25 * 4);        /* d8-d15, r4-r11, and where it starts */
+    top[-1] = (uint32_t)(uintptr_t)entry;
+    c->sp = top - 25;
+}
+#define ucontext_t ArmCo
+#define getcontext(c) ((void)0)
+#define makecontext(c, entry, n) arm_co_make(c, entry)
+#define swapcontext(from, to) arm_co_switch(&(from)->sp, (to)->sp)
+#endif
+
 #ifdef SY_UCTX
+#ifndef TARGET_ARM
 #include <ucontext.h>
+#endif
 
 typedef struct OSShimCoroutine
 {
@@ -303,6 +325,9 @@ static void osshim_trampoline(void)
     t->entry(t->arg);
     ((OSShimCoroutine *)t->impl)->is_ended = TRUE;
     /* uc_link takes it back to main's swapcontext in osStartThread */
+#ifdef TARGET_ARM
+    swapcontext(&((OSShimCoroutine *)t->impl)->ctx, &sOSShimMainCtx);
+#endif
 }
 #else
 static void *osshim_trampoline(void *param)

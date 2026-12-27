@@ -1,35 +1,15 @@
-/* aica_mixer_xbox.c -- the AICA's 64 channels and its DSP, in software, into
- * one DirectSound stream.
+/* aica_mixer_arm.c -- the music's and the effects' 64 voices and the reverb, mixed for ALSA.
  *
- * Each channel plays what its registers say, as KallistiOS's aica.c wrote
- * them (aica_fw_xbox.c) and the port's firmware adjusted them
- * (src/dc/aica/seqsyn.c):
+ * A voice plays what its channel's settings say, as the port's sound code (aica_fw_xbox.c, src/dc/aica/seqsyn.c) wrote them:
+ *   0x00  loop, format (0 16-bit, 1 8-bit, 2/3 ADPCM)       0x08, 0x0C  loop start, end, in samples
+ *   0x18  pitch: 2^OCT * (1 + FNS/1024) samples per 44.1 kHz output sample        0x20  share into the reverb (3 dB a step)
+ *   0x24  pan and level (3 dB a step)                       0x28  attenuation, 16 steps to 6 dB
+ * The sound is made a hundred samples at a time, with NEON: a voice's samples are decoded for the whole hundred (ADPCM: aica_decode.h), then read
+ * at its pitch, then added in; the reverb is the N64's network as straight code (gen/reverb_run.h). The samples that come out are the ones the
+ * chip's emulation made, to the last bit (tools/arm/test/mixtest.c holds one against the other).
  *
- *   reg 0x00  KYONB (key on, handled at the KYONEX write), LPCTL (loop),
- *             PCMS (0 PCM16, 1 PCM8, 2/3 ADPCM)
- *   reg 0x08  LSA, reg 0x0C LEA -- loop start / end, in samples
- *   reg 0x18  OCT (bits 11-14, signed) and FNS (bits 0-9): the channel plays
- *             2^OCT * (1 + FNS/1024) samples per 44.1 kHz output sample
- *   reg 0x20  IMXL (bits 4-7): the send into the DSP, 3 dB a step, 0 = off
- *   reg 0x24  DIPAN (bits 0-4) and DISDL (bits 8-11, 3 dB a step, 0 = off)
- *   reg 0x28  TL (bits 8-15): attenuation, 16 steps to 6 dB
- *
- * The decoder is the AICA's Yamaha ADPCM (tools/lib/ssb_adpcm.py, the port's
- * encoder, models the same chip): a nibble moves the prediction by
- * (2m + 1) * scale / 8 and the scale by {230 x4, 307, 409, 512, 614} / 256,
- * clamped to 127..24576. On a loop the prediction and scale go back to what
- * they were at the loop start, as the chip does. Between samples the
- * channel is linearly interpolated.
- *
- * The DSP: every channel's send (sample x TL x IMXL) sums into the DSP's
- * input, and its output (EFREG 0) comes back at EFSDL/EFPAN (0x2000). The
- * program the port loads into the DSP is libultra's AL_FX_CUSTOM reverb; the
- * mixer runs that reverb's network itself (Platform/xbox/gen/xbox_reverb.h),
- * once dc_aica_dsp_load has turned the DSP's output up.
- *
- * Every 100 samples the clock word gains its 10 ticks of 4410 Hz and the
- * firmware takes a pass (aica_fw_pass), so its commands land, its sequencer
- * moves and its voices change on the boundaries they do on the Dreamcast. */
+ * Every hundred samples the clock word gains its 10 ticks of 4410 Hz and the sound code takes a pass (aica_fw_pass): its commands land, its
+ * sequencer moves and its voices change where they do on the Dreamcast. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <dlfcn.h>
@@ -44,7 +24,7 @@
 #include <kos/dbglog.h>
 #include "../aica_cmd_iface.h"
 #include "aica_xbox.h"
-#include "aica_reverb_net.h"
+#include "../gen/reverb_run.h"
 
 #include "aica_decode.h"
 #include "../arm_glue.h"
@@ -129,16 +109,91 @@ static void tables_init(void)
     sPanGain[15] = 0.0f;
 }
 
-/* ============================================================ the DSP */
-
-static XbReverb sReverb;
-
 /* =========================================================== the mix */
 
-/* `n` stereo samples into out[]. */
-static void mix(int16_t *out, int n)
+static RvLine sReverb;
+
+/* what a voice gives the next n outputs, before its levels, and how many of them it still sounds in */
+static int voice_run(Voice *v, uint32_t step, float *s, int n)
 {
-    float accL[AICA_PASS], accR[AICA_PASS], accS[AICA_PASS];
+    static int16_t src[AICA_PASS * 256 + 8];    /* (under 2^8 samples an output) */
+    static uint16_t at[AICA_PASS + 8], fr[AICA_PASS + 8];
+    uint32_t pos = v->frac, adv;
+    int i, k, m;
+
+    /* a one-shot that ends within the pass gives the samples before it */
+    if (!v->loop)
+    {
+        const uint32_t left = v->lea > v->pos ? v->lea - v->pos : 0;    /* source samples until the end */
+
+        if (((uint64_t)v->frac + (uint64_t)step * (uint32_t)n) >> 16 >= left)
+        {
+            const uint64_t t = ((uint64_t)left << 16) - v->frac;        /* the first output step that crosses it is its last */
+            const int last = step ? (int)((t + step - 1) / step) : n;
+
+            if (last < n) n = last;
+            m = 1;
+        }
+        else m = 0;
+    }
+    else m = 0;
+    for (i = 0; i < n; i++) { at[i] = (uint16_t)(pos >> 16); fr[i] = (uint16_t)pos; pos += step; }
+    adv = pos >> 16;
+    src[0] = (int16_t)v->cur;
+    src[1] = (int16_t)v->nxt;
+    if (m)                              /* ended: nothing after matters but that it is silent */
+    {
+        for (k = 2; k <= (int)adv + 1 && v->dec < v->lea; k++) src[k] = (int16_t)decode_next(v);
+        for (; k <= (int)adv + 1; k++) src[k] = 0;
+        v->playing = 0;
+        v->pos = v->lea;
+        v->frac = pos & 0xFFFF;
+    }
+    else
+    {
+        for (k = 2; k <= (int)adv + 1; k++) src[k] = (v->loop || v->dec < v->lea) ? (int16_t)decode_next(v) : 0;
+        v->cur = src[adv];
+        v->nxt = src[adv + 1];
+        v->frac = pos & 0xFFFF;
+        v->pos += adv;
+        if (v->loop && v->pos >= v->lea)
+        {
+            const uint32_t len = v->lea > v->lsa ? v->lea - v->lsa : 1;
+
+            v->pos = v->lsa + (v->pos - v->lea) % len;
+        }
+    }
+    for (i = n; i & 3; i++) { at[i] = 0; fr[i] = 0; }
+    for (i = 0; i < n; i += 4)
+    {
+        int16x4x2_t p = { { vdup_n_s16(0), vdup_n_s16(0) } };
+        int32x4_t c;
+        float32x4_t d;
+
+        p = vld2_lane_s16(&src[at[i]], p, 0);
+        p = vld2_lane_s16(&src[at[i + 1]], p, 1);
+        p = vld2_lane_s16(&src[at[i + 2]], p, 2);
+        p = vld2_lane_s16(&src[at[i + 3]], p, 3);
+        c = vmovl_s16(p.val[0]);
+        d = vmulq_f32(vcvtq_f32_s32(vsubl_s16(p.val[1], p.val[0])), vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vld1_u16(&fr[i]))), 1.0f / 65536.0f));
+        vst1q_f32(&s[i], vaddq_f32(vcvtq_f32_s32(c), d));
+    }
+    for (i = n; i & 3; i++) s[i] = 0.0f;
+    return n;
+}
+
+static inline void add_in(float *acc, const float *s, float g, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i += 4) vst1q_f32(&acc[i], vaddq_f32(vld1q_f32(&acc[i]), vmulq_n_f32(vld1q_f32(&s[i]), g)));
+}
+
+/* AICA_PASS stereo samples into out[]. */
+static void mix(int16_t *out)
+{
+    static float accL[AICA_PASS], accR[AICA_PASS], accS[AICA_PASS], s[AICA_PASS + 4], wet[AICA_PASS];
+    const int n = AICA_PASS;
     int ch, i, any_send = 0;
     float mvol = sLevelGain[xbox_aica_regs[0x2800] & 0x0F];
     uint32_t ef = *(volatile uint32_t *)(xbox_aica_regs + 0x2000);
@@ -146,9 +201,9 @@ static void mix(int16_t *out, int n)
     int efpan = (int)(ef & 0x1F);
     float efL = efsdl, efR = efsdl;
 
-    memset(accL, 0, sizeof(float) * n);
-    memset(accR, 0, sizeof(float) * n);
-    memset(accS, 0, sizeof(float) * n);
+    memset(accL, 0, sizeof(accL));
+    memset(accR, 0, sizeof(accR));
+    memset(accS, 0, sizeof(accS));
 
     pthread_mutex_lock(&sLock);
     for (ch = 0; ch < 64; ch++)
@@ -156,7 +211,7 @@ static void mix(int16_t *out, int n)
         Voice *v = &sV[ch];
         volatile unsigned char *r = xbox_aica_regs + 0x80 * ch;
         uint32_t pitch, step, r24;
-        int oct, dipan;
+        int oct, dipan, k;
         float tl, gL, gR, gS;
 
         if (!v->playing)
@@ -176,34 +231,13 @@ static void mix(int16_t *out, int n)
         else
             gL *= sPanGain[dipan & 0x0F];       /* to the right */
         gS = tl * sLevelGain[(*(volatile uint32_t *)(r + 0x20) >> 4) & 0x0F];
+        k = voice_run(v, step, s, n);
+        if (gL != 0.0f) add_in(accL, s, gL, k);
+        if (gR != 0.0f) add_in(accR, s, gR, k);
         if (gS != 0.0f)
-            any_send = 1;
-
-        for (i = 0; i < n && v->playing; i++)
         {
-            float s = (float)v->cur + (float)(v->nxt - v->cur) * ((float)v->frac * (1.0f / 65536.0f));
-
-            accL[i] += s * gL;
-            accR[i] += s * gR;
-            accS[i] += s * gS;
-            v->frac += step;
-            while (v->frac >= 65536u)
-            {
-                v->frac -= 65536u;
-                v->pos++;
-                if (v->pos >= v->lea)
-                {
-                    if (!v->loop)
-                    {
-                        /* a one-shot ends at LEA; the slot stays keyed on */
-                        v->playing = 0;
-                        break;
-                    }
-                    v->pos = v->lsa;
-                }
-                v->cur = v->nxt;
-                v->nxt = (v->loop || v->dec < v->lea) ? decode_next(v) : 0;
-            }
+            any_send = 1;
+            add_in(accS, s, gS, k);
         }
     }
     pthread_mutex_unlock(&sLock);
@@ -215,15 +249,18 @@ static void mix(int16_t *out, int n)
         else
             efL *= sPanGain[efpan & 0x0F];
     }
-    for (i = 0; i < n; i++)
+    if (any_send || efsdl != 0.0f)
+        rv_run(&sReverb, accS, wet, n);
+    else
+        memset(wet, 0, sizeof(wet));
+    for (i = 0; i < n; i += 4)
     {
-        float wet = (any_send || efsdl != 0.0f) ? xb_reverb_sample(&sReverb, accS[i]) : 0.0f;
-        float l = (accL[i] + wet * efL) * mvol;
-        float rr = (accR[i] + wet * efR) * mvol;
-        int il = (int)l, ir = (int)rr;
+        const float32x4_t w = vld1q_f32(&wet[i]);
+        int16x4x2_t o;
 
-        out[2 * i] = (int16_t)(il > 32767 ? 32767 : il < -32768 ? -32768 : il);
-        out[2 * i + 1] = (int16_t)(ir > 32767 ? 32767 : ir < -32768 ? -32768 : ir);
+        o.val[0] = vqmovn_s32(vcvtq_s32_f32(vmulq_n_f32(vaddq_f32(vld1q_f32(&accL[i]), vmulq_n_f32(w, efL)), mvol)));
+        o.val[1] = vqmovn_s32(vcvtq_s32_f32(vmulq_n_f32(vaddq_f32(vld1q_f32(&accR[i]), vmulq_n_f32(w, efR)), mvol)));
+        vst2_s16(&out[2 * i], o);
     }
 }
 
@@ -315,7 +352,7 @@ static void fill_packet(void)
 
         *clock += 10;
         aica_fw_pass();
-        mix(sPcmBuf + p * AICA_PASS * 2, AICA_PASS);
+        mix(sPcmBuf + p * AICA_PASS * 2);
     }
 }
 

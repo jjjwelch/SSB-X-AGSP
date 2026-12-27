@@ -30,4 +30,5 @@ void T_scManagerRunScene(void) {
     }
     scManagerRunScene();
 }
-uint64_t T_timer_us_gettime64(void) { static uint64_t n; static int at; if (at != gTestSwaps) { at = gTestSwaps; n = 0; } return 1000000 + (uint64_t)gTestSwaps * 16667 + (n < 16000 ? n++ : n); }
+/* 60 pictures a second; something that waits for a time to come sees it come */
+uint64_t T_timer_us_gettime64(void) { static uint64_t n, extra; static int at; if (at != gTestSwaps) { at = gTestSwaps; n = 0; } n++; if (n > 400) extra += 8000; return 1000000 + (uint64_t)gTestSwaps * 16667 + (n < 400 ? n : 400) + extra; }
