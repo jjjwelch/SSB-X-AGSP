@@ -119,6 +119,9 @@ void TS_GL_SwapWindow(SDL_Window* w) {
     /* SB_PACE=n: a 60 Hz display on which every picture takes n of its beats */
     static int pace = -1; static double next; if (pace < 0) pace = env("SB_PACE", 0);
     if (pace) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = ts.tv_sec + ts.tv_nsec / 1e9; next += pace / 60.0; if (next < now) next = now; else { double w = next - now; ts.tv_sec = (time_t)w; ts.tv_nsec = (long)((w - (time_t)w) * 1e9); nanosleep(&ts, 0); } }
+    /* SB_WORK=ms: the graphics chip takes that long for a picture, which then waits for the next beat of a 60 Hz display */
+    static int work = -1; if (work < 0) work = env("SB_WORK", 0);
+    if (work) { struct timespec ts = { 0, work * 1000000L }; nanosleep(&ts, 0); clock_gettime(CLOCK_MONOTONIC, &ts); long ns = 16666667 - (long)((ts.tv_sec * 1000000000ll + ts.tv_nsec) % 16666667); ts.tv_sec = 0; ts.tv_nsec = ns; nanosleep(&ts, 0); }
     gTestSwaps++; if (env("SB_STAT", 0) && gTestSwaps == env("SB_STAT", 0)) nCalls = nVerts = nPrg = nTex = nUp = nBuf = 0;
     prof(); if (last && gTestSwaps >= last) bye(); static int q = -1; if (q < 0) q = env("SB_QUIT", 0); if (q && gTestSwaps >= q) arm_exit_now(); }
 void T_no_swap(SDL_Window* w) {}
