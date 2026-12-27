@@ -72,6 +72,7 @@ Uint8 TS_JoystickGetHat(SDL_Joystick* j, int h) { return 0; }
 Sint16 TS_GameControllerGetAxis(SDL_GameController* g, SDL_GameControllerAxis a) { vpad((int)(intptr_t)g - 1); return a < 4 ? vx[a] * 327 : a == 4 && (vm >> 30 & 1) ? 32767 : a == 5 && (vm >> 31) ? 32767 : 0; }
 Sint16 TS_JoystickGetAxis(SDL_Joystick* j, int a) { return a < 4 ? TS_GameControllerGetAxis((SDL_GameController*)j, a) : 0; }
 Uint8 TS_GameControllerGetButton(SDL_GameController* g, SDL_GameControllerButton b) { vpad((int)(intptr_t)g - 1); return b < 21 && vm >> b & 1; }
+char* TS_GameControllerMapping(SDL_GameController* g) { return 0; }
 int TS_JoystickRumble(SDL_Joystick* j, Uint16 a, Uint16 b, Uint32 ms) { return 0; }
 /* frames that are not saved are not drawn (the draw calls return at once), unless SB_DRAWALL=1, or from swap SB_DRAWFROM on */
 static int every, from, to = 1 << 30, ini, last, heat; static const char* dir;
