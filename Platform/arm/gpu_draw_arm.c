@@ -449,7 +449,14 @@ static void draw_frame(GpuFrame *f)
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     gl_forget();
-    glViewport(0, 0, w, h);
+    if (f->toTexture || !sDirect) glViewport(0, 0, w, h);
+    else
+    {
+        /* straight to the screen: the picture is as much larger as its black border has to be off the screen */
+        const float kx = (float)w / (640.0f - f->crop[0] - f->crop[2]), ky = (float)h / (480.0f - f->crop[1] - f->crop[3]);
+
+        glViewport(-(int)(f->crop[0] * kx + 0.5f), -(int)(f->crop[3] * ky + 0.5f), (int)(640.0f * kx + 0.5f), (int)(480.0f * ky + 0.5f));
+    }
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     sGl.write = 1;
@@ -488,7 +495,10 @@ static void draw_frame(GpuFrame *f)
     }
     if (!f->toTexture && !sDirect)
     {
-        static const float quad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+        /* (half a point further in than the border, which the smoothing would mix in) */
+        const float *c = f->crop, u0 = c[0] > 0 ? (c[0] + 0.5f) / 640.0f : 0, u1 = c[2] > 0 ? 1.0f - (c[2] + 0.5f) / 640.0f : 1;
+        const float v0 = c[3] > 0 ? (c[3] + 0.5f) / 480.0f : 0, v1 = c[1] > 0 ? 1.0f - (c[1] + 0.5f) / 480.0f : 1;
+        const float quad[16] = { -1, -1, u0, v0, 1, -1, u1, v0, -1, 1, u0, v1, 1, 1, u1, v1 };
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glDisable(GL_DEPTH_TEST);
@@ -501,7 +511,7 @@ static void draw_frame(GpuFrame *f)
         glDisableVertexAttribArray(1);
         glDisableVertexAttribArray(2);
         glDisableVertexAttribArray(3);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, quad);
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, quad);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 }
@@ -547,7 +557,7 @@ static int gl_start(void)
     glGenBuffers(8, sIbo);
     if (!sDirect)
     {
-        GLuint v = compile(GL_VERTEX_SHADER, "attribute vec2 aPos; varying mediump vec2 vUV;\nvoid main() { gl_Position = vec4(aPos, 0.0, 1.0); vUV = aPos * 0.5 + 0.5; }\n");
+        GLuint v = compile(GL_VERTEX_SHADER, "attribute vec4 aPos; varying mediump vec2 vUV;\nvoid main() { gl_Position = vec4(aPos.xy, 0.0, 1.0); vUV = aPos.zw; }\n");
         GLuint f = compile(GL_FRAGMENT_SHADER, "precision mediump float; varying mediump vec2 vUV; uniform sampler2D uTex;\nvoid main() { gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }\n");
 
         if (make_target(&sPicFbo, &sPicTex, &sPicDepth, sPicW, sPicH, sRgb565) != 0 || !v || !f) return -1;

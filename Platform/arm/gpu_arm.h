@@ -49,6 +49,7 @@ typedef struct GpuFrame {
     uint32_t nv, ni, nrun, ntri, nmat, nup, upMax;
     float bg[3], clearz, ptref;
     int toTexture, rttW, rttH;          /* drawn into the texture the game asked for, not shown */
+    float crop[4];                      /* left, top, right, bottom: how much of the 640x480 picture is only the game's black border */
     uint32_t ticks;                     /* how many of the game's steps it stands for */
 } GpuFrame;
 

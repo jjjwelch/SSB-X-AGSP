@@ -562,6 +562,9 @@ static void syTaskmanCommonTaskUpdate(SYTaskFunction *tfunc)
  * pass clamps to the same ten pixels (lb/lbcommon.c lbCommonDrawSprite),
  * so nothing it draws is covered. */
 #ifndef FT_HOSTTEST
+#ifdef TARGET_ARM
+int gpu_border(float x0, float y0, float x1, float y1);
+#endif
 static void syTaskmanDrawBorder(void)
 {
     static pvr_poly_hdr_t hdr;
@@ -578,6 +581,12 @@ static void syTaskmanDrawBorder(void)
     {
         return;
     }
+#ifdef TARGET_ARM
+    if (gpu_border(x0, y0, x1, y1))
+    {
+        return;         /* off the screen's edges (Platform/arm/gpu_arm.c) */
+    }
+#endif
     if (!compiled)
     {
         pvr_poly_cxt_t cxt;

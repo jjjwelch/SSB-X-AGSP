@@ -1012,6 +1012,7 @@ static void scene_begin(int toTexture, int w, int h)
     f->rttW = w;
     f->rttH = h;
     f->ticks = 0;
+    memset(f->crop, 0, sizeof(f->crop));
     gGpu.kx = 2.0f / (float)(toTexture ? w : SCR_W);
     gGpu.ky = 2.0f / (float)(toTexture ? h : SCR_H);
     gGpu.oy = 1.0f;
@@ -1022,6 +1023,26 @@ static void scene_begin(int toTexture, int w, int h)
     sStripN = 0;
     sList = -1;
     tex_gone();
+}
+
+/* The game leaves ten of the N64's pixels black on every side, for the televisions of its time. What is seen, x0..x1 and y0..y1 of 640x480, fills the
+ * screen here (ssbx.ini border 1: as it was). 1: nothing is left to blacken. */
+int gpu_border(float x0, float y0, float x1, float y1)
+{
+    static int keep = -1;
+    float *c;
+    int i, left = 0;
+
+    if (keep < 0) keep = arm_cfg_int("border", 0);
+    if (keep || gGpu.f == NULL || gGpu.f->toTexture) return 0;
+    c = gGpu.f->crop;
+    c[0] = x0; c[1] = y0; c[2] = SCR_W - x1; c[3] = SCR_H - y1;
+    for (i = 0; i < 4; i++)
+    {
+        if (c[i] < 0.0f) c[i] = 0.0f;
+        if (c[i] > 20.5f) { c[i] = 20.0f; left = 1; }
+    }
+    return !left;
 }
 
 void pvr_scene_begin(void) { scene_begin(0, 0, 0); }

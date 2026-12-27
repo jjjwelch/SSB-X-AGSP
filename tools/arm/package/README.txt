@@ -9,6 +9,7 @@ ssbx.ini, one setting per line:
 renderheight 480   lines the picture is drawn with, 720 is the sharpest and the slowest
 renderwidth 640    how wide it is drawn, 0 = as wide as the screen's shape asks for
 keepspeed 1        when a picture takes too long the game skips one instead of slowing down; 0 = slow down instead
+border 0           1 = the black border the N64 game leaves around its picture
 renderthread 1     draw on the second processor core; 0 = everything on one
 novsync 0          1 = don't wait for the television (the picture can tear)
 Delete a line to get the standard value.

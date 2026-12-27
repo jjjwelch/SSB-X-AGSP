@@ -64,6 +64,8 @@ The Dreamcast code no longer runs on an imitation of the PowerVR; what follows r
   Per picture about 100 draws and 38 KB (were 123 and 67 KB).
 * The window is cleared before the picture is put on it, or the Mali reads the old 1280x720 picture back in; the depth buffer is discarded.
 * **A 16-bit depth buffer loses the sky** (the old `depth16`): 24 bits are asked for.
+* **No black border** (`border`): the game blackens ten N64 pixels on each side (syTaskmanDrawBorder); `gpu_border()` notes how much, and the picture is
+  cropped by that when it goes on the screen, per picture, since a few scenes use the whole of it.
 * Translucent things at exactly the same depth are all drawn (GEQUAL, what the PVR's autosort does): Dream Land's water ripples, light pillars,
   shields and spawn rays had missing pieces before. Effects (`EF*`) and projectiles (`WP*`) don't write depth (`gGpuGhost`); stage leaves and signs do.
 * The cross-fade with a translucent tile A (the boss stage's clouds and its fade to white) is one shader reading both tiles.
