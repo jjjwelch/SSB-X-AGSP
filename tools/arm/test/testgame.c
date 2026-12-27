@@ -1,3 +1,4 @@
+#include <time.h>
 /* testgame.c -- the game's side of the test build (see testsdl.c): where the boot goes, a clock that counts pictures, the random seed. */
 #include <sc/scene.h>
 #include <sc/scmanager.h>
@@ -31,4 +32,5 @@ void T_scManagerRunScene(void) {
     scManagerRunScene();
 }
 /* 60 pictures a second; something that waits for a time to come sees it come */
-uint64_t T_timer_us_gettime64(void) { static uint64_t n, extra; static int at; if (at != gTestSwaps) { at = gTestSwaps; n = 0; } n++; if (n > 400) extra += 8000; return 1000000 + (uint64_t)gTestSwaps * 16667 + (n < 400 ? n : 400) + extra; }
+uint64_t T_timer_us_gettime64(void) { static int real = -1; if (real < 0) real = env("SB_PACE", 0); if (real) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000000ull + ts.tv_nsec / 1000; }
+    static uint64_t n, extra; static int at; if (at != gTestSwaps) { at = gTestSwaps; n = 0; } n++; if (n > 400) extra += 8000; return 1000000 + (uint64_t)gTestSwaps * 16667 + (n < 400 ? n : 400) + extra; }

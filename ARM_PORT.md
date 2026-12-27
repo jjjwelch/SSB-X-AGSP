@@ -55,7 +55,30 @@ Sprites drawn alpha-blended with depth writes on (stars in the Dream Land tree) 
 sprite's whole quad, because a fully clear texel still wrote depth. Symptom: opaque-looking triangles that come and go with
 camera angle. Fix in the fragment shader: textured draws that use alpha discard `a < 0.004`. Check for this on every port.
 
+## The re-write of the emulated chips (December 2026)
+The Dreamcast code no longer runs on an imitation of the PowerVR; what follows replaces the older notes above where they differ.
+* **Drawing** (`Platform/arm/gpu_arm.c`, `gpu_draw_arm.c`): the game's polygons go straight into one GL vertex/index buffer per picture, sorted
+  by what the Mali needs: opaque groups near to far, translucent triangles back to front by their nearest point (as the PVR's autosort). Nothing of
+  the TA's register format or tile lists is built any more; a polygon header is read once and becomes a `GpuMat`. Triangles off the screen or turned
+  away are dropped on the CPU, those reaching past 3 screens are cut (guard band), depth is a piecewise map onto 24 bits.
+  Per picture about 100 draws and 38 KB (were 123 and 67 KB).
+* The window is cleared before the picture is put on it, or the Mali reads the old 1280x720 picture back in; the depth buffer is discarded.
+* **A 16-bit depth buffer loses the sky** (the old `depth16`): 24 bits are asked for.
+* Translucent things at exactly the same depth are all drawn (GEQUAL, what the PVR's autosort does): Dream Land's water ripples, light pillars,
+  shields and spawn rays had missing pieces before. Effects (`EF*`) and projectiles (`WP*`) don't write depth (`gGpuGhost`); stage leaves and signs do.
+* The cross-fade with a translucent tile A (the boss stage's clouds and its fade to white) is one shader reading both tiles.
+* **Drawing thread** (`renderthread`): the game makes step n+1 while picture n is drawn; at most one picture waits. GL is only touched there.
+* **keepspeed**: a step is 1/60 s. `show()` counts the display's beats a picture took, `gpu_step_late()` lets a step go without a picture
+  when it is behind (never two in a row): 30 pictures a second still play at full speed.
+* **Sound** (`Platform/arm/aica/aica_mixer_arm.c`): 100 samples at a time with NEON, the reverb program turned into straight code
+  (`tools/arm/gen_reverb_arm.py`). Bit-exact with the sample-at-a-time mixer (`tools/arm/test/mixtest.c`).
+* **Coroutines**: `arm_co_switch` (registers only) in place of swapcontext, which makes system calls. The music thread sleeps between looks.
+* **Fighters** (`src/dc/fighter.c`, `mtx.h`, `ftshade.h`): vertex and matrix maths with NEON on ARM.
+* **Start and end** (`arm_window.c`): the console's own LOADING picture while it starts, and a small helper that keeps the screen until RetroArch is back.
+* **Testing** (`tools/arm/test`): `link_test.py` links the console program with an off-screen GL for qemu-arm. SB_SCENE/SB_STAGE/SB_KINDS boot a scene,
+  SB_SHOT=every:from:to saves pictures (compare old and new builds), SB_PACE=n is a 60 Hz display on which a picture takes n beats,
+  SB_HOME=n holds Home from picture n. `#define DB_BOSS_TOUR` in sc1pgameboss.c plays the boss stage's backgrounds.
+
 ### Status
-SSB-X ARM port: boots, plays at 45-57 fps, pads (DualSense/console), jump on Cross, Yoshi/Dream Land glitches fixed
-(user-confirmed test 8). Open: overdraw in heavy scenes (9-10 screens/frame) causes the 35-45 fps dips; converter
-(ssbx_conv.py) not yet run end to end.
+Pictures equal to the old version's (0.00-0.03 % of the pixels) in all VS stages, menus, 1P matches, results, credits and the opening film, apart from
+the pieces listed above that were missing before. Not yet confirmed on the console.

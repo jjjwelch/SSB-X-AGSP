@@ -42,7 +42,7 @@ SDL_GLContext TS_GL_CreateContext(SDL_Window* w) {
     EGLConfig g; if (!E(eglChooseConfig)(d, a, &g, 1, &n) || !n) { fprintf(stderr, "no config\n"); return 0; }
     s = E(eglCreatePbufferSurface)(d, g, pa); c = E(eglCreateContext)(d, g, 0, ca);
     if (!E(eglMakeCurrent)(d, s, s, c)) { fprintf(stderr, "make current %x\n", E(eglGetError)()); return 0; } return c; }
-int TS_GL_MakeCurrent(SDL_Window* w, SDL_GLContext x) { return 0; }
+int TS_GL_MakeCurrent(SDL_Window* w, SDL_GLContext x) { E(eglBindAPI)(EGL_OPENGL_ES_API); if (!E(eglMakeCurrent)(d, x ? s : EGL_NO_SURFACE, x ? s : EGL_NO_SURFACE, x ? c : EGL_NO_CONTEXT)) fprintf(stderr, "make current %x\n", E(eglGetError)()); return 0; }
 void TS_GL_DeleteContext(SDL_GLContext x) {} void TS_DestroyWindow(SDL_Window* w) {}
 void TS_GL_GetDrawableSize(SDL_Window* w, int* a, int* b) { *a = W; *b = H; } void TS_GetWindowSize(SDL_Window* w, int* a, int* b) { *a = W; *b = H; }
 int TS_GL_SetSwapInterval(int i) { return 0; } int TS_GL_GetSwapInterval(void) { return 1; } int TS_ShowCursor(int i) { return 0; }
@@ -114,6 +114,10 @@ void TS_GL_SwapWindow(SDL_Window* w) {
     if (gTestDraw() && every) { char p[600]; unsigned char* b = malloc(W * H * 4); static void (*rp)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*); if (!rp) rp = (void*)E(eglGetProcAddress)("glReadPixels");
         rp(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, b); snprintf(p, sizeof p, "%s/f%05d.ppm", dir, gTestSwaps); FILE* f = fopen(p, "wb"); fprintf(f, "P6 %d %d 255\n", W, H);
         for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(b + (y * W + x) * 4, 1, 3, f); fclose(f); free(b); }
+    { extern volatile uint64_t arm_pad_guide_ms; extern uint64_t arm_now_ms(void); static int hm = -1; if (hm < 0) hm = env("SB_HOME", 1 << 30); if (gTestSwaps >= hm) arm_pad_guide_ms = arm_now_ms(); }     /* Home held from then on */
+    /* SB_PACE=n: a 60 Hz display on which every picture takes n of its beats */
+    static int pace = -1; static double next; if (pace < 0) pace = env("SB_PACE", 0);
+    if (pace) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = ts.tv_sec + ts.tv_nsec / 1e9; next += pace / 60.0; if (next < now) next = now; else { double w = next - now; ts.tv_sec = (time_t)w; ts.tv_nsec = (long)((w - (time_t)w) * 1e9); nanosleep(&ts, 0); } }
     gTestSwaps++; if (env("SB_STAT", 0) && gTestSwaps == env("SB_STAT", 0)) nCalls = nVerts = nPrg = nTex = nUp = nBuf = 0;
     prof(); if (last && gTestSwaps >= last) bye(); static int q = -1; if (q < 0) q = env("SB_QUIT", 0); if (q && gTestSwaps >= q) arm_exit_now(); }
 void T_no_swap(SDL_Window* w) {}
