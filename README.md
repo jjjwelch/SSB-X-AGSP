@@ -55,6 +55,6 @@ The compiler is `pip install ziglang`; the static SDL2 all these ports use is bu
 
 ## Where it comes from
 
-[SSB-X](https://github.com/Team-Resurgent/SSB-X) by Team Resurgent, made from [ssb64-dc](https://github.com/jnmartin84/ssb64-dc), jnmartin84's Dreamcast port of the Super Smash Bros. decompilation.
+[SSB-X](https://github.com/Team-Resurgent/SSB-X) by Team Resurgent, made from ssb64-dc, jnmartin84's Dreamcast port of the Super Smash Bros. decompilation.
 
 The original README, about the Xbox version, is kept as [README.xbox.md](README.xbox.md), and the Dreamcast one as [README.dreamcast.md](README.dreamcast.md).
