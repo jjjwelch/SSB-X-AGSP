@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -78,6 +79,7 @@ static void *read_through(void *none)
     volatile uint8_t sum = 0;
     size_t i;
 
+    prctl(PR_SET_NAME, "hd");
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);            /* the game comes first */
     for (i = 0; i < sBytes; i += 4096) sum = (uint8_t)(sum + sFile[i]);
     return none;
@@ -134,7 +136,7 @@ int hd_open(const char *file)
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 64 * 1024);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &a, read_through, NULL) == 0) pthread_setname_np(t, "hd");
+    pthread_create(&t, &a, read_through, NULL);
     pthread_attr_destroy(&a);
     return sN;
 }

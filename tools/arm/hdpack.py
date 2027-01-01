@@ -58,7 +58,7 @@ def make(job):
     from PIL import Image
     im = Image.open(path).convert("RGBA"); w, h = im.size
     top = min(most, max(256, max(w, h) // 4))
-    if min(w, h) <= 64 and max(w, h) >= 8 * min(w, h): top = 1024; k = min(1.0, 1024 / max(w, h), max(8 / min(w, h), 0.4)); W, H = max(4, pot(w * k)), max(4, pot(h * k))     # a strip of a large one
+    if min(w, h) <= 64 and max(w, h) >= 8 * min(w, h): top = 1024; k = min(1.0, 1024 / max(w, h)); W, H = max(4, pot(w * k)), max(4, pot(h * k))     # a strip of a large one
     else: k = min(1.0, top / max(w, h)); W, H = max(4, min(most, pot(w * k))), max(4, min(most, pot(h * k)))
     if w >= 1280 and w * 3 == h * 4: W = H = 1024; orig = None         # a whole picture of the screen
     a = np.asarray(im).astype(np.float32)
