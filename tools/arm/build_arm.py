@@ -17,7 +17,7 @@ PLAT = os.path.join(ROOT, "Platform", "arm")
 GEN = os.path.join(PLAT, "gen")
 TU = os.path.join(GEN, "tu")
 OUT = os.path.join(ROOT, "build-arm")
-SDL = "/home/claude/arm/sdl"
+SDL = os.environ.get("SSB_SDL", "/root/arm/sdl")
 ZIG = [sys.executable, "-m", "ziglang"]
 TARGET = ["-target", "arm-linux-gnueabihf.2.29", "-mcpu=cortex_a7", "-mfloat-abi=hard", "-mfpu=neon-vfpv4"]
 
@@ -71,7 +71,7 @@ def compile_cmd(src, obj, lang="c"):
     cmd = ZIG + ["cc"] + FLAGS + ["-D" + d for d in DEFINES]
     for i in INCS:
         cmd += ["-I", os.path.join(ROOT, i)]
-    cmd += ["-I", SDL, "-I", os.path.join(SDL, "include")]
+    cmd += ["-I", SDL, "-I", os.path.join(SDL, "include"), "-I", os.path.join(SDL, "SDL2")]
     return cmd + ["-c", src, "-o", obj, "-MD", "-MF", obj + ".d"]
 
 def newer(obj, src):

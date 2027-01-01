@@ -117,3 +117,6 @@ build-arm/
 arm-data/
 *.arm
 *.unstripped
+
+# finer textures (hd_ssb.py)
+*hd.dat

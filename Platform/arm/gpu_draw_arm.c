@@ -31,6 +31,7 @@ static int sRttW, sRttH;
 
 /* ------------------------------------------------------------------------------------------------ textures, by the game side's numbers */
 static GLuint sTex[GPU_MAX_TEX];
+static uint8_t sMips[GPU_MAX_TEX + 1];          /* a finer picture: with its smaller copies (1) or without (2) */
 static uint8_t sSampler[GPU_MAX_TEX + 1];       /* what is set on it: 1 | filter << 1 | wrap u << 2 | wrap v << 4; the last is the render target's */
 static GLuint sBound[2];
 static int sUnit;
@@ -54,8 +55,10 @@ static void use_tex(int unit, int n, const GpuMat *m)
     if (sUnit != unit) { glActiveTexture(GL_TEXTURE0 + unit); sUnit = unit; }
     if (!have || ((have ^ want) & 2))
     {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, m->filter ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, m->filter ? GL_LINEAR : GL_NEAREST);
+        const int mips = m->rtt ? 0 : sMips[n];
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips == 1 ? GL_LINEAR_MIPMAP_NEAREST : mips || m->filter ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mips || m->filter ? GL_LINEAR : GL_NEAREST);
     }
     if (!have || ((have ^ want) & 12)) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap[want >> 2 & 3]);
     if (!have || ((have ^ want) & 48)) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap[want >> 4 & 3]);
@@ -84,8 +87,24 @@ static void uploads(GpuFrame *f)
         sSampler[u->tex] = 0;
         bind_tex(0, sTex[u->tex]);
         if (sUnit != 0) { glActiveTexture(GL_TEXTURE0); sUnit = 0; }
-        glTexImage2D(GL_TEXTURE_2D, 0, (GLint)u->fmt, u->w, u->h, 0, u->fmt, u->type, u->data);
-        free(u->data);
+        sMips[u->tex] = u->levels > 1 ? 1 : u->levels ? 2 : 0;
+        if (u->levels)
+        {
+            const uint8_t *p = u->data;
+            int k, w = u->w, h = u->h;
+
+            for (k = 0; k < u->levels; k++)
+            {
+                const int n = u->fmt == GPU_ETC1 ? (w + 3) / 4 * ((h + 3) / 4) * 8 : w * h * 2;
+
+                if (u->fmt == GPU_ETC1) glCompressedTexImage2D(GL_TEXTURE_2D, k, GPU_ETC1, w, h, 0, n, p);
+                else glTexImage2D(GL_TEXTURE_2D, k, (GLint)u->fmt, w, h, 0, u->fmt, u->type, p);
+                p += n;
+                w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+            }
+        }
+        else glTexImage2D(GL_TEXTURE_2D, 0, (GLint)u->fmt, u->w, u->h, 0, u->fmt, u->type, u->data);
+        if (!u->keep) free(u->data);
         u->data = NULL;
     }
     f->nup = 0;

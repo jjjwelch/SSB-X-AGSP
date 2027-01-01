@@ -28,6 +28,7 @@
 #include <dc/sq.h>
 
 #include "pvr_texdecode.h"
+#include "tex_hd.h"
 #include "arm_glue.h"
 #include "gpu_arm.h"
 
@@ -399,7 +400,7 @@ static void upload(int32_t tex, uint32_t w, uint32_t h, uint32_t fmt, uint32_t t
         f->upMax = f->upMax ? f->upMax * 2 : 256;
     }
     u = &f->up[f->nup++];
-    u->tex = tex; u->w = (uint16_t)w; u->h = (uint16_t)h; u->fmt = fmt; u->type = type; u->data = data;
+    u->tex = tex; u->w = (uint16_t)w; u->h = (uint16_t)h; u->fmt = fmt; u->type = type; u->data = data; u->levels = u->keep = 0;
 }
 
 static void tex_release(int32_t t)
@@ -430,6 +431,36 @@ static inline uint16_t pal16(uint32_t v)
     }
 }
 
+static int sHd, sTexLog;                /* how many finer pictures there are (tex_hd.h); ssbx.ini texlog */
+
+/* a finer picture for the texels, by their own sum (tools/arm/hd_ssb.py); then that goes to the chip */
+static int32_t finer(const uint8_t *texels, uint32_t w, uint32_t h, int pixfmt, uint32_t *bytes)
+{
+    const uint32_t *v = (const uint32_t *)texels;
+    const int kind = pixfmt == PVR_PIXEL_MODE_ARGB1555 ? 1 : 2;
+    uint32_t i, n = w * h / 2, sum = 2166136261u;
+    GpuUpload *u;
+    int32_t t;
+    HdPic p;
+    int there;
+
+    for (i = 0; i < n; i++) sum = (sum ^ v[i]) * 16777619u;
+    there = hd_find(sum, 0, 7, kind, &p);
+    if (sTexLog) arm_log("tex: %08lX %d %lux%lu%s\n", (unsigned long)sum, kind, (unsigned long)w, (unsigned long)h, there ? " there" : "");
+    if (!there || p.kind >= HD_ROW8) return 0;
+    t = sFreeN > 0 ? sFreeTex[--sFreeN] : sNextTex < GPU_MAX_TEX ? sNextTex++ : 0;
+    if (t == 0) return 0;
+    i = gGpu.f->nup;
+    upload(t, p.w, p.h, p.format, p.type, (void *)p.data);
+    if (gGpu.f->nup == i) return 0;
+    u = &gGpu.f->up[i];
+    u->levels = p.levels;
+    u->keep = 1;
+    *bytes = p.bytes;
+    sTexMade++;
+    return t;
+}
+
 /* the texels a header names, as GL takes them; 0 for a format the port doesn't use (YUV, bump, VQ paletted or mipmapped) */
 static int32_t tex_build(uint32_t off, uint32_t w, uint32_t h, uint32_t m3, uint32_t *bytes)
 {
@@ -458,6 +489,7 @@ static int32_t tex_build(uint32_t off, uint32_t w, uint32_t h, uint32_t m3, uint
     }
     if (pixfmt == PVR_PIXEL_MODE_PAL_4BPP) { colours = 16; first = ((m3 >> 21) & 63) * 16; }
     else if (pixfmt == PVR_PIXEL_MODE_PAL_8BPP) { colours = 256; first = ((m3 >> 25) & 3) * 256; }
+    if ((sHd || sTexLog) && !colours && (pixfmt == PVR_PIXEL_MODE_ARGB1555 || pixfmt == PVR_PIXEL_MODE_ARGB4444) && (t = finer(lin, w, h, pixfmt, bytes)) != 0) return t;
     *bytes = n * (colours && sPalFmt == PVR_PAL_ARGB8888 ? 4 : 2);
     out = malloc(*bytes);
     if (!out) return 0;
@@ -1168,6 +1200,8 @@ int pvr_init(const pvr_init_params_t *params)
     if (!gGpu.aux)
         return -1;
     sHeadless = arm_cfg_int("headless", 0);
+    sTexLog = arm_cfg_int("texlog", 0);
+    if (arm_cfg_int("hdtextures", 1) && (sHd = hd_open("ssbhd.dat")) != 0) arm_log("hd: %d finer pictures\n", sHd);
     if (gpu_draw_start() != 0)
         return -1;
     sInited = 1;

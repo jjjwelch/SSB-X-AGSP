@@ -30,7 +30,10 @@ typedef struct GpuMat {
 
 typedef struct GpuRun { uint32_t first, count; uint16_t mat, seg; float z; } GpuRun;    /* triangles of the opaque lists, in the order they came */
 typedef struct GpuTri { float key; uint16_t mat, i[3]; } GpuTri;                         /* a translucent one */
-typedef struct GpuUpload { int32_t tex; uint16_t w, h; uint32_t fmt, type; void *data; } GpuUpload;     /* no data: away with it */
+typedef struct GpuUpload { int32_t tex; uint16_t w, h; uint32_t fmt, type; void *data; uint8_t levels, keep; } GpuUpload;
+/* no data: away with it. levels: a finer picture (tex_hd.h), with so many smaller copies in the data, itself among them; fmt GPU_ETC1: that. keep: the data
+ * stays where it is */
+#define GPU_ETC1 0x8D64
 
 #define GPU_MAX_VERTS 48000
 #define GPU_MAX_IDX   (3 * 48000)
