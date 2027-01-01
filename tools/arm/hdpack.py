@@ -1,17 +1,39 @@
 #!/usr/bin/env python3
-"""hdpack.py PACK OUT [--max 512] [--not REGEX] [--any-palette] [--sprites REGEX] [--also LIST] -- a texture pack for emulators (its folder of NAME#sum#format#size... pictures) made into
+"""hdpack.py PACK OUT [--max 512] [--times 8] [--not REGEX] [--any-palette] [--sprites REGEX] [--also LIST] [--light F:S,...] -- a texture pack for emulators (its folder, or a zip file, of NAME#sum#format#size... pictures) made into
 what the console's program reads (tex_hd.c). Needs Pillow, numpy and etcpak (pip install pillow numpy etcpak).
 
 The pack's pictures are named by what an emulator adds a texture's texels up to. They are made as large as is of use on the console: a quarter of
 the pack's (that is 4 to 8 times what the game has) and at most --max texels; a power of two, with all the smaller copies. One without transparency becomes ETC1, half a byte a texel, which the
 graphics chip reads as it is; others 16 bits a texel. --sprites: pictures of which there are very many, each shown for a moment: 128 texels at most, 256
-colours, and no smaller copies.
+colours, and no smaller copies. --light: textures of these formats:sizes (the N64's) come out lighter, each colour the root of what it was (a game whose own are made so).
 
 The file: "GEHD", version 2, the number of pictures, 0; then for each, sorted by sum, format, size, palette, 24 bytes: u32 sum, u32 the palette's sum (0:
 goes with any), u8 format, u8 size (the N64's), u8 kind, u8 levels, u16 width, u16 height, u32 where, u32 bytes; then the pictures, each at a multiple of 16. A sprite's: its 256 colours, and where
 its plane of a byte a texel is (those that differ by the palette only share it)."""
-import argparse, glob, os, re, struct, sys
+import argparse, io, os, re, struct, sys, zipfile
 from concurrent.futures import ProcessPoolExecutor
+_zips = {}
+def fetch(ref):
+    """what Image.open() takes: a file's name, or what is in a zip (ref: "ZIP|name in it")"""
+    z, bar, n = ref.partition("|")
+    if not bar: return ref
+    if z not in _zips: _zips[z] = zipfile.ZipFile(z)
+    return io.BytesIO(_zips[z].read(n))
+
+def listing(pack):
+    """the pack's files, {name in the pack: ref}. The pack's own folder is the one with its list of sizes (.tdb) if there is one, else the first that has more than a folder in it"""
+    if os.path.isfile(pack): all = {i.filename: pack + "|" + i.filename for i in zipfile.ZipFile(pack).infolist() if not i.filename.endswith("/")}
+    else: all = {os.path.relpath(os.path.join(b, f), pack).replace(os.sep, "/"): os.path.join(b, f) for b, _, fs in os.walk(pack) for f in fs}
+    tops = sorted((n for n in all if n.lower().endswith(".tdb")), key=lambda n: (n.count("/"), n))
+    if tops: top = tops[0][:tops[0].rfind("/") + 1]
+    else:
+        top = ""; pics = [n for n in all if n.lower().endswith(".png")]
+        while pics and all_in(pics, top): top = pics[0][:pics[0].index("/", len(top)) + 1]
+    return {n[len(top):]: ref for n, ref in all.items() if n.startswith(top)}
+def all_in(names, top):
+    rest = names[0][len(top):]
+    return "/" in rest and all(n.startswith(top + rest[:rest.index("/") + 1]) for n in names)
+
 ETC1, RGBA4444, RGBA5551, LA88, ROW8, PAL5551, PAL4444 = range(7)
 
 def pot(v):
@@ -36,14 +58,14 @@ def shared(np, imgs):
     return plane.tobytes(), pals
 
 def small(np, Image, path, W, H):
-    a = np.asarray(Image.open(path).convert("RGBA")).astype(np.float32); al = a[..., 3:]; h, w = a.shape[:2]; pre = np.dstack([a[..., :3] * al / 255.0, al])
+    a = np.asarray(Image.open(fetch(path)).convert("RGBA")).astype(np.float32); al = a[..., 3:]; h, w = a.shape[:2]; pre = np.dstack([a[..., :3] * al / 255.0, al])
     s = np.dstack([np.asarray(Image.fromarray(pre[..., c]).resize((W, H), Image.BOX if w % W == 0 and h % H == 0 else Image.LANCZOS)) for c in range(4)]); return np.clip(np.dstack([s[..., :3] * 255.0 / np.maximum(s[..., 3:], 1), s[..., 3]]), 0, 255)
 
 def sprites(job):
     """(one sum's pictures, which differ by palette) -> the plane, width, height, [(kind, palette)]"""
     import numpy as np
     from PIL import Image
-    w, h = Image.open(job[0]).size; k = min(1.0, 128 / max(w, h)); W, H = max(4, pot(w * k)), max(4, pot(h * k)); imgs = [np.rint(small(np, Image, p, W, H)).astype(np.uint8) for p in job]
+    w, h = Image.open(fetch(job[0])).size; k = min(1.0, 128 / max(w, h)); W, H = max(4, pot(w * k)), max(4, pot(h * k)); imgs = [np.rint(small(np, Image, p, W, H)).astype(np.uint8) for p in job]
     a = np.stack([m[..., 3] for m in imgs]); hard = ((a > 40) & (a < 215)).mean() < 0.06
     for m in imgs:
         if hard: m[..., 3] = np.where(m[..., 3] >= 128, 255, 0)
@@ -53,19 +75,20 @@ def sprites(job):
     return plane, W, H, out
 
 def make(job):
-    path, most, folder, orig = job
+    path, most, folder, orig, light, times = job
     import numpy as np
     from PIL import Image
-    im = Image.open(path).convert("RGBA"); w, h = im.size
+    im = Image.open(fetch(path)).convert("RGBA"); w, h = im.size
     top = min(most, max(256, max(w, h) // 4))
     if min(w, h) <= 64 and max(w, h) >= 8 * min(w, h): top = 1024; k = min(1.0, 1024 / max(w, h)); W, H = max(4, pot(w * k)), max(4, pot(h * k))     # a strip of a large one
     else: k = min(1.0, top / max(w, h)); W, H = max(4, min(most, pot(w * k))), max(4, min(most, pot(h * k)))
     if w >= 1280 and w * 3 == h * 4: W = H = 1024; orig = None         # a whole picture of the screen
     a = np.asarray(im).astype(np.float32)
+    if light: a[..., :3] = np.sqrt(a[..., :3] * 255.0)
     al = a[..., 3]
     clear = al.min() < 250
-    if orig and orig[0] >= 2 and orig[1] >= 2:          # 8 times the game's own where the chip can keep it small, 4 times where it can't
-        k = 4 if clear else 8; W, H = max(4, min(W, pot(orig[0] * k))), max(4, min(H, pot(orig[1] * k)))
+    if orig and orig[0] >= 2 and orig[1] >= 2:          # 8 times (--times) the game's own where the chip can keep it small, 4 times where it can't
+        k = min(times, 4) if clear else times; W, H = max(4, min(W, pot(orig[0] * k))), max(4, min(H, pot(orig[1] * k)))
     if clear:
         pre = np.dstack([a[..., :3] * al[..., None] / 255.0, al])
         pre = np.dstack([np.asarray(Image.fromarray(pre[..., c]).resize((W, H), Image.BOX if w % W == 0 and h % H == 0 else Image.LANCZOS)) for c in range(4)])
@@ -105,11 +128,13 @@ def encode(np, Image, small, clear):
         if ch > 1: cur = (cur[0::2] + cur[1::2]) / 2
     return kind, levels, W, H, out
 
-def sizes(pack):
+def sizes(files):
     """the game's own sizes of the textures, where the pack has them (NAME.tdb: name;WxH)"""
     d = {}
-    for f in glob.glob(os.path.join(glob.escape(pack), "*.tdb")):
-        for l in open(f, encoding="utf-8", errors="replace"):
+    for f in files:
+        if "/" in f or not f.lower().endswith(".tdb"): continue
+        t = fetch(files[f]); t = t.read() if hasattr(t, "read") else open(t, "rb").read()
+        for l in t.decode("utf-8", "replace").splitlines():
             m = re.search(r"#([0-9A-Fa-f]{8})#(\d)#(\d).*;(\d+)x(\d+)", l)
             if m: d[(int(m[1], 16), int(m[2]), int(m[3]))] = (int(m[4]), int(m[5]))
     return d
@@ -138,24 +163,33 @@ def write(out, all):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("pack"); ap.add_argument("out"); ap.add_argument("--max", type=int, default=512)
-    ap.add_argument("--not", dest="no", default="^$"); ap.add_argument("--any-palette", action="store_true"); ap.add_argument("--sprites", default="^$"); ap.add_argument("--also", default=""); o = ap.parse_args(); files = {}
-    for f in sorted(glob.glob(os.path.join(glob.escape(o.pack), "**", "*.png"), recursive=True)):
-        d = os.path.relpath(f, o.pack).replace(os.sep, "/")
-        if re.search(o.no, d): continue
-        m = re.search(r"#([0-9A-Fa-f]{8})#(\d)#(\d)(?:#([0-9A-Fa-f]{8}|\$))?_", os.path.basename(f))
-        if m: files.setdefault((int(m[1], 16), int(m[2]), int(m[3]), int(m[4], 16) if m[4] and m[4] != "$" and not o.any_palette else 0), (f, d))
+    ap.add_argument("--not", dest="no", default="^$"); ap.add_argument("--any-palette", action="store_true"); ap.add_argument("--sprites", default="^$"); ap.add_argument("--also", default=""); ap.add_argument("--light", default=""); ap.add_argument("--times", type=int, default=8); ap.add_argument("--jobs", type=int, default=0); o = ap.parse_args(); files = {}
+    pack = listing(o.pack)
+    for d in sorted(pack):
+        if not d.lower().endswith(".png") or re.search(o.no, d): continue
+        c = re.sub(r"( - Copy( \(\d+\))?| \d)\.png$", ".png", d)
+        if c != d and c in pack: continue           # a copy somebody left there
+        m = re.search(r"#([0-9A-Fa-f]{8})#(\d)#(\d)(?:#([0-9A-Fa-f]{8}|\$))?_", os.path.basename(d))
+        if m: files.setdefault((int(m[1], 16), int(m[2]), int(m[3]), int(m[4], 16) if m[4] and m[4] != "$" and not o.any_palette else 0), (pack[d], d))
     if o.also:          # lines "sum format size FILE": a texture of ours that is one of the pack's pictures, by another sum
         for l in open(o.also, encoding="utf-8"):
             p = l.split(None, 3)
-            if len(p) == 4 and l[0] != ";" and os.path.isfile(os.path.join(o.pack, p[3].strip())): files[(int(p[0], 16), int(p[1]), int(p[2]), 0)] = (os.path.join(o.pack, p[3].strip()), p[3].strip())
-    size = sizes(o.pack); keys = sorted(files); few = [k for k in keys if re.search(o.sprites, files[k][1])]; group = {}
+            if len(p) == 4 and l[0] != ";" and p[3].strip() in pack: files[(int(p[0], 16), int(p[1]), int(p[2]), 0)] = (pack[p[3].strip()], p[3].strip())
+    if not files: sys.exit("hdpack: no pictures of the kind that this game's packs have (NAME#sum#format#size...) in %s" % o.pack)
+    size = sizes(pack); keys = sorted(files); few = [k for k in keys if re.search(o.sprites, files[k][1])]; group = {}
     for k in few: group.setdefault(k[:3], []).append(k)
     rest = [k for k in keys if k[:3] not in group]
     for k in keys:
         if k[:3] in group and k not in group[k[:3]]: group[k[:3]].append(k)
-    with ProcessPoolExecutor() as ex:
-        made = dict(zip(rest, ex.map(make, [(files[k][0], o.max, files[k][1], size.get(k[:3])) for k in rest], chunksize=4)))
-        for g, (plane, w, h, pals) in zip(list(group), ex.map(sprites, [[files[k][0] for k in g] for g in group.values()], chunksize=4)):
+    done = [0]
+    def told(results):
+        for v in results:
+            done[0] += 1
+            if done[0] % 50 == 0 or done[0] == len(rest) + len(group): print("progress %d %d" % (done[0], len(rest) + len(group)), flush=True)
+            yield v
+    with ProcessPoolExecutor(o.jobs or min(os.cpu_count() or 2, 61)) as ex:
+        made = dict(zip(rest, told(ex.map(make, [(files[k][0], o.max, files[k][1], size.get(k[:3]), "%d:%d" % k[1:3] in o.light.split(","), o.times) for k in rest], chunksize=4))))
+        for g, (plane, w, h, pals) in zip(list(group), told(ex.map(sprites, [[files[k][0] for k in g] for g in group.values()], chunksize=4))):
             for k, (kind, pal) in zip(group[g], pals): made[k] = (kind, 1, w, h, (pal, plane))
     write(o.out, {k: (made[k], os.path.dirname(files[k][1])) for k in keys})
 
